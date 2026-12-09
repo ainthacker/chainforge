@@ -1,0 +1,10 @@
+# Synthetic fixture: fictional lab network and placeholder credentials, not real output.
+[1m[34mSMB[0m         10.10.10.5      445    DC01             [1m[34m[*][0m Windows Server 2019 Build 17763 x64 (name:DC01) (domain:lab.local) (signing:True) (SMBv1:False)
+SMB         10.10.10.20     445    WS01             [*] Windows 10 / Server 2019 Build 19041 x64 (name:WS01) (domain:lab.local) (signing:False) (SMBv1:False)
+SMB         10.10.10.21     445    WS01             [*] Windows 10 / Server 2019 Build 19041 x64 (name:WS01) (domain:lab.local) (signing:False) (SMBv1:True)
+SMB         10.10.10.5      445    DC01             [-] lab.local\jdoe:WrongGuess STATUS_LOGON_FAILURE
+SMB         10.10.10.5      445    DC01             [+] lab.local\jdoe:Placeholder-Pass-1
+SMB         10.10.10.20     445    WS01             [+] lab.local\jdoe:Placeholder-Pass-1 (Pwn3d!)
+SMB         10.10.10.21     445    WS01             [+] WS01\localadmin:11111111111111111111111111111111 (Pwn3d!)
+SMB         10.10.10.20     445    WS01             [+] Enumerated shares
+Running nxc against 3 targets ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 100% 0:00:00

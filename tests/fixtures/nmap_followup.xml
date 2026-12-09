@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Synthetic fixture: second scan of one host from nmap_basic.xml. -->
+<nmaprun scanner="nmap" args="nmap -p80,445 10.10.10.20" start="1765328400" version="7.95">
+<host starttime="1765328400" endtime="1765328410">
+  <status state="up"/>
+  <address addr="10.10.10.20" addrtype="ipv4"/>
+  <hostnames><hostname name="ws01.lab.local" type="PTR"/></hostnames>
+  <ports>
+    <port protocol="tcp" portid="80"><state state="open"/><service name="http" product="Microsoft IIS httpd" version="10.0"/></port>
+    <port protocol="tcp" portid="445"><state state="open"/><service name="microsoft-ds" product="Microsoft Windows Server 2008 R2 - 2012 microsoft-ds"/></port>
+  </ports>
+</host>
+</nmaprun>
