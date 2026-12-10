@@ -126,7 +126,7 @@ def test_report_with_unparsed_command(ws):
 
     run(ws, [sys.executable, "-c", "print(1)"], echo=False)
     md = report.build(ws.store)
-    assert "Output kept as evidence; no parser for this tool yet." in md
+    assert "Output kept as evidence (not turned into facts)." in md
     assert "No findings were derived" in md
 
 

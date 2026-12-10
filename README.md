@@ -33,15 +33,29 @@ export CHAINFORGE_MAP_DIR=~/Documents/vault/pentest
 
 ## The map
 
-- **Top (only once there are any):** the **findings** and
-  the **proven access** (account → level on host).
-- **Below:** one card per step, 4 per column, then the next column. Each card has
-  the command, `↳ builds on step N (…)` when it used something an earlier step found
-  (an IP, hostname, username, or a subnet containing a discovered host), and only
-  the **new** facts it produced. Red cards contain admin access or a weak setting.
-- Every other step shows what the command printed: the first 6 lines, with
-  passwords, hashes, tokens and keys masked as `***`. The full output stays in the
-  evidence. A missing tool or a run with no output says why instead.
+- **Top (only once there are any):** a red box with the **findings**, a green box
+  with the **proven access** (account → level on host).
+- **Below:** one card per step, 4 per column, then the next column. The card
+  colour and tag say what kind of step it was:
+
+  | Colour | Tag | Step |
+  |---|---|---|
+  | cyan | `#recon` | scans and enumeration (nmap, ffuf, nuclei, …) |
+  | orange | `#creds` | a login was tried (nxc / kerbrute / hydra, or `-u` with `-p`/`-H`) |
+  | red | `#access` | a login worked: user or admin access |
+  | green | `#found` | anything else that produced new facts (e.g. an import) |
+  | purple | `#tool` | another tool; the card shows what it printed |
+  | grey, small | `#local` | `whoami`, `pwd`, `ls`, … on your own machine |
+
+- Each card: the command with ✓ or ✗ exit code, `↳ builds on step N (…)` when it
+  used something an earlier step found, then the new facts as coloured boxes:
+  **Admin access** (red), **User access** (green), **Weak settings** (orange) and
+  **New** hosts/services (blue).
+- **Red arrows** mark the route that led to access: from the access step back
+  through the steps it built on.
+- Steps without facts show the first 6 lines the command printed. Passwords,
+  hashes, tokens and keys are masked as `***`, including any value you typed after
+  `-p` / `-H` and `DOMAIN\user:password` lines. The full output stays in the evidence.
 
 Notes and arrows you add yourself in Obsidian are kept when the map is redrawn.
 

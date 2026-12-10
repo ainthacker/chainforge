@@ -153,7 +153,7 @@ def test_cli_import_autoparses_and_lists(tmp_path, monkeypatch, capsys):
     assert main(["import", str(FIX / "nmap_basic.xml")]) == 0
     m = json.loads((tmp_path / f"{tmp_path.name}.canvas").read_text())
     step = {n["id"]: n for n in m["nodes"]}["cf-step-1"]["text"]
-    assert "+ host `10.10.10.5` · dc01.lab.local" in step
+    assert "`10.10.10.5` dc01.lab.local · 53 domain" in step
     assert "SMB signing not required" in step
 
 

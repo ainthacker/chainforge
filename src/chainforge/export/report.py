@@ -19,7 +19,7 @@ from typing import Any
 
 from ..rules import Finding, evaluate
 from ..store import Store
-from .canvas import _display_cmd, unparsed_note
+from .canvas import display_argv, unparsed_note
 
 SEVERITY_LABEL = {"critical": "Critical", "high": "High", "medium": "Medium", "low": "Low", "info": "Info"}
 
@@ -114,14 +114,18 @@ def build(store: Store, now: str | None = None) -> str:
     for cap in captures:
         step += 1
         if cap.kind == "run":
-            what = f"`{_display_cmd(' '.join(cap.argv or []))}`"
+            what = f"`{display_argv(cap.argv)}`"
         else:
             what = "imported " + ", ".join(f"`{a.original_name or a.path}`"
                                            for a in artifacts_by_cap.get(cap.id, []))
         w(f"{step}. **{_ts(cap.started_at)}** — {what} (capture #{cap.id})")
         slot = by_cap.get(cap.id)
         if not slot:
-            note = unparsed_note(cap, any(a.parsed_by for a in artifacts_by_cap.get(cap.id, [])))
+            arts = artifacts_by_cap.get(cap.id, [])
+            printed = any(a.size for a in arts if a.role in ("stdout", "imported"))
+            note = unparsed_note(cap, any(a.parsed_by for a in arts))
+            if printed and cap.exit_code != 127 and not any(a.parsed_by for a in arts):
+                note = "output kept as evidence (not turned into facts)"
             w(f"   - {note[0].upper()}{note[1:]}.")
             continue
         if slot["hosts"]:

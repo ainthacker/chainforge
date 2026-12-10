@@ -9,8 +9,10 @@ One view, redrawn after every capture:
     [ Step 4 ]  [ Step 8 ]
 
 Each step card shows the command, which earlier step it built on, and only the
-new facts it produced. Steps with no facts show the first lines the command
-printed (secrets masked), or why there is nothing to show.
+new facts it produced, as coloured callouts. The card colour says what kind of
+step it was (recon, creds, access, ...); local commands like whoami get small
+cards. Steps with no facts show the first lines the command printed (secrets
+masked). Red arrows mark the route that led to access.
 Nodes and edges you add by hand in Obsidian (ids not starting with ``cf-``)
 are kept when the map is redrawn.
 """
@@ -130,6 +132,20 @@ def _strip_added_output(cmd: str) -> str:
     return " ".join(out)
 
 
+def display_argv(argv: list[str] | None) -> str:
+    """Like _display_cmd, but from the argument list, so paths with spaces are handled."""
+    argv, out, skip = list(argv or []), [], False
+    for i, part in enumerate(argv):
+        if skip:
+            skip = False
+            continue
+        if part in _ADDED_OUTPUT_FLAGS and i + 1 < len(argv) and _WORKSPACE_MARK in argv[i + 1]:
+            skip = True
+            continue
+        out.append(part)
+    return _redact_cmd(" ".join(out))
+
+
 def _display_cmd(cmd: str) -> str:
     """The command as typed: hook-added output flags removed, secrets masked."""
     return _redact_cmd(_strip_added_output(cmd))
@@ -145,7 +161,7 @@ def unparsed_note(cap, parsed: bool = False) -> str:
         return "output read; nothing found"
     if cap.exit_code not in (0, None):
         return f"command exited with code {cap.exit_code}; no output"
-    return "output kept as evidence; no parser for this tool yet"
+    return "finished; printed nothing"
 
 
 # --- what a command printed (for steps no parser turned into facts) -------------
@@ -164,16 +180,27 @@ _SECRET_PATTERNS = [
     # long base64-ish run with digits (keys, tickets); "/" excluded so paths stay readable
     (re.compile(r"(?<![/\w])(?=[A-Za-z+]*\d)[A-Za-z0-9+]{40,}={0,2}"), "***"),
     (re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*"), "*** private key ***"),
+    # DOMAIN\user:secret (NetExec / impacket style login lines)
+    (re.compile(r"([\w.-]+\\[\w.$-]+):(\S+)"), r"\1:***"),
 ]
 
 
-def mask_secrets(line: str) -> str:
+def argv_secrets(argv: list[str] | None) -> list[str]:
+    """Values typed after -p / -H / ... on the command line."""
+    argv = argv or []
+    return [argv[i + 1] for i, a in enumerate(argv[:-1]) if a in _SECRET_FLAGS and argv[i + 1]]
+
+
+def mask_secrets(line: str, known: list[str] | None = None) -> str:
+    for secret in sorted(known or [], key=len, reverse=True):
+        if len(secret) >= 3:
+            line = line.replace(secret, "***")
     for pat, repl in _SECRET_PATTERNS:
         line = pat.sub(repl, line)
     return line
 
 
-def output_preview(path: Path | None) -> list[str]:
+def output_preview(path: Path | None, known: list[str] | None = None) -> list[str]:
     """The first few non-empty lines a command printed, secrets masked."""
     if path is None or not path.is_file():
         return []
@@ -182,7 +209,7 @@ def output_preview(path: Path | None) -> list[str]:
     except OSError:
         return []
     lines = [ln.rstrip() for ln in _ANSI.sub("", raw).splitlines() if ln.strip()]
-    shown = [mask_secrets(ln)[:OUTPUT_WIDTH] for ln in lines[:OUTPUT_LINES]]
+    shown = [mask_secrets(ln, known)[:OUTPUT_WIDTH] for ln in lines[:OUTPUT_LINES]]
     if len(lines) > OUTPUT_LINES:
         shown.append(f"… {len(lines) - OUTPUT_LINES} more line(s) in the evidence")
     return [ln.replace("```", "` ` `") for ln in shown]  # never close the code block
@@ -276,82 +303,162 @@ def build(store: Store) -> dict[str, Any]:
         if a.parsed_by:
             parsed_caps.add(a.capture_id)
 
-    def preview(cap_id: int) -> list[str]:
-        files = out_file.get(cap_id, {})
-        return (output_preview(files.get("stdout")) or output_preview(files.get("imported"))
-                or output_preview(files.get("stderr")))
+    def preview(cap) -> list[str]:
+        files, known = out_file.get(cap.id, {}), argv_secrets(cap.argv)
+        return (output_preview(files.get("stdout"), known) or output_preview(files.get("imported"), known)
+                or output_preview(files.get("stderr"), known))
 
     # --- findings card: only when there is something to report ---------------
     access = sorted((json.loads(r["props"]) for r in store.nodes("access")),
                     key=lambda a: (-_LEVEL_RANK.get(a["level"], 0), a["identity"], _ip_key(a["ip"])))
     findings = evaluate(store)
     dups = sum(1 for e in store.edges() if e["kind"] == "possible_same_host")
-    summary: list[str] = []
+    blocks: list[str] = []
     if findings:
-        summary += ["## Findings"]
-        summary += [f"- **{f.severity.capitalize()}** · {f.title} ({len(f.affected)})" for f in findings]
+        worst = "danger" if findings[0].severity in ("critical", "high") else "warning"
+        blocks.append(_callout(worst, f"Findings ({len(findings)})",
+                               [f"**{f.severity.capitalize()}** · {f.title} ({len(f.affected)})" for f in findings],
+                               limit=20))
     if access:
-        summary += ["", "## Proven access"] if summary else ["## Proven access"]
-        summary += [f"- {_ident_label(identities.get(a['identity']), a['identity'])} → **{a['level']}** on "
-                    f"{host_name(a['ip'])} (`{a['ip']}`)" for a in access]
+        blocks.append(_callout("success", "Proven access",
+                               [f"{_ident_label(identities.get(a['identity']), a['identity'])} → **{a['level']}** on "
+                                f"{host_name(a['ip'])} (`{a['ip']}`)" for a in access], limit=20))
     if dups:
-        summary += ["", f"⚠ {dups} pair(s) of addresses may be the same machine — see the report"]
+        blocks.append(_callout("question", "Check",
+                               [f"{dups} pair(s) of addresses may be the same machine — see the report"]))
+    summary = [f"# {store.meta('engagement') or 'Engagement'}", "", "\n\n".join(blocks)] if blocks else []
     nodes: list[_Node] = []
     grid_top = 0
     if summary:
         cols = max(1, -(-len(captures) // ROWS))
         summary_w = min(cols, 2) * COL_W - (COL_W - CARD_W)
         summary_text = "\n".join(summary)
-        nodes.append(_Node(f"{PREFIX}summary", 0, 0, summary_w, _height(summary_text, width=summary_w),
+        nodes.append(_Node(f"{PREFIX}summary", 0, 0, summary_w,
+                           _height(summary_text, width=summary_w) + 18 * summary_text.count("> [!"),
                            summary_text, RED if findings else PURPLE))
         grid_top = nodes[0].height + 60
 
     # --- step cards ------------------------------------------------------------
     edges: list[dict[str, Any]] = []
     col_y: dict[int, int] = {}
+    built_from: dict[int, int] = {}     # step -> the earlier step it built on
+    kind_of: dict[int, str] = {}
     for i, cap in enumerate(captures):
-        cmd = _display_cmd(" ".join(cap.argv or [])) if cap.kind == "run" \
+        cmd = display_argv(cap.argv) if cap.kind == "run" \
             else "import " + ", ".join(files_of.get(cap.id, []))
-        head = f"**Step {i + 1}** · `{cmd}`"
+        new = new_by_cap.get(cap.id, [])
+        kind = _step_kind(cap, new)
+        kind_of[cap.id] = kind
+        mark = "" if cap.kind != "run" else " ✓" if cap.exit_code == 0 else f" ✗ {cap.exit_code}"
+        head = f"**Step {i + 1}** · `{cmd}`{mark} #{kind}"
+        width = CARD_W
         if cap.id not in touched:   # no facts: show what the command printed
-            shown = [] if cap.exit_code == 127 else preview(cap.id)
-            if shown:
-                code = "" if cap.exit_code in (0, None) else f"_exit {cap.exit_code}_\n"
-                text = f"{head}\n{code}```\n" + "\n".join(shown) + "\n```"
+            shown = [] if cap.exit_code == 127 else preview(cap)
+            if kind == "local":     # whoami, pwd, ls ...: a small card with one line
+                width = SMALL_W
+                body = f"`{shown[0][:SMALL_CHARS]}`" if shown else f"_{unparsed_note(cap, False)}_"
+                text = f"{head}\n{body}"
+            elif shown:
+                text = f"{head}\n```\n" + "\n".join(shown) + "\n```"
             else:
                 text = f"{head}\n_{unparsed_note(cap, cap.id in parsed_caps)}_"
-            color = None
-            h = _height(text, min_h=70)
         else:
-            lines = [head, f"{_ts(cap.started_at)}" + (f" · exit {cap.exit_code}" if cap.kind == "run" else "")]
+            lines = [head]
             if cap.note:
                 lines.append(f"_{cap.note}_")
             built = _builds_on(cap, order, first_value, first_host)
             if built:
-                lines.append(f"_{built}_")
-            facts, danger = _new_facts(new_by_cap.get(cap.id, []), props_of, identities, host_name)
-            confirmed = len(touched[cap.id]) - len(new_by_cap.get(cap.id, []))
-            if confirmed:
-                facts.append(f"_re-confirmed {confirmed} known fact(s)_")
-            text, color = "\n".join(lines + ["", *facts]), RED if danger else None
-            h = _height(text, min_h=90)
+                built_from[cap.id] = built[0]
+                lines.append(f"_↳ builds on step {order[built[0]] + 1} ({built[1]})_")
+            blocks = _fact_callouts(new, props_of, identities, host_name)
+            confirmed = len(touched[cap.id]) - len(new)
+            tail = [f"_re-confirmed {confirmed} known fact(s)_"] if confirmed else []
+            if not blocks and not tail:
+                tail = ["_no new facts_"]
+            text = "\n".join(lines + ["", "\n\n".join(blocks)] + ([""] + tail if tail else [])).replace("\n\n\n", "\n\n")
+        h = _height(text, min_h=60 if width == SMALL_W else 80, width=width) + 18 * text.count("> [!")
         col = i // ROWS
         y = col_y.get(col, grid_top)
-        nodes.append(_Node(f"{PREFIX}step-{cap.id}", col * COL_W, y, CARD_W, h, text, color))
+        nodes.append(_Node(f"{PREFIX}step-{cap.id}", col * COL_W, y, width, h, text, KIND_COLOR[kind]))
         col_y[col] = y + h + VGAP
 
-    # thin connectors in run order: down a column, then across to the next one
+    # The route to access: from every step that gained access, follow "builds on" back.
+    path: set[tuple[int, int]] = set()
+    for cap in captures:
+        cur = cap.id
+        if kind_of[cap.id] != "access":
+            continue
+        while cur in built_from:
+            path.add((built_from[cur], cur))
+            cur = built_from[cur]
+
+    # connectors in run order: down a column, then across to the next one
+    consecutive = set()
     for i, (a, b) in enumerate(zip(captures, captures[1:])):
         wrap = (i + 1) % ROWS == 0
-        edges.append({"id": f"{PREFIX}then-{a.id}-{b.id}", "fromNode": f"{PREFIX}step-{a.id}",
-                      "fromSide": "right" if wrap else "bottom", "toNode": f"{PREFIX}step-{b.id}",
-                      "toSide": "left" if wrap else "top", "toEnd": "arrow"})
+        consecutive.add((a.id, b.id))
+        e = {"id": f"{PREFIX}then-{a.id}-{b.id}", "fromNode": f"{PREFIX}step-{a.id}",
+             "fromSide": "right" if wrap else "bottom", "toNode": f"{PREFIX}step-{b.id}",
+             "toSide": "left" if wrap else "top", "toEnd": "arrow"}
+        if (a.id, b.id) in path:
+            e["color"] = RED
+        edges.append(e)
+    for src, dst in sorted(path - consecutive):
+        edges.append({"id": f"{PREFIX}path-{src}-{dst}", "fromNode": f"{PREFIX}step-{src}",
+                      "toNode": f"{PREFIX}step-{dst}", "toEnd": "arrow", "color": RED,
+                      "label": "led to access"})
     return {"nodes": [n.to_json() for n in nodes], "edges": edges}
 
 
-def _builds_on(cap, order, first_value, first_host) -> str | None:
-    """'builds on step N (...)': the closest earlier step whose result this command names
-    (an exact IP / hostname / username, or a subnet containing a host it found)."""
+# --- what kind of step: decides colour, tag and card size ------------------------
+
+RECON_TOOLS = {
+    "nmap", "masscan", "rustscan", "naabu", "ping", "fping", "arp-scan", "netdiscover", "dig",
+    "nslookup", "host", "whois", "dnsrecon", "subfinder", "amass", "httpx", "whatweb", "nikto",
+    "nuclei", "gobuster", "ffuf", "feroxbuster", "dirb", "dirsearch", "wpscan", "enum4linux",
+    "enum4linux-ng", "ldapsearch", "rpcclient", "snmpwalk", "showmount", "smbclient", "curl", "wget",
+}
+CRED_TOOLS = {
+    "nxc", "netexec", "crackmapexec", "cme", "kerbrute", "hydra", "medusa", "smbmap", "evil-winrm",
+    "ssh", "psexec.py", "wmiexec.py", "secretsdump.py", "getuserspns.py", "getnpusers.py",
+    "impacket-psexec", "impacket-wmiexec", "impacket-secretsdump", "impacket-getuserspns",
+    "impacket-getnpusers", "certipy", "bloodhound-python",
+}
+LOCAL_CMDS = {
+    "whoami", "id", "pwd", "ls", "ll", "la", "clear", "cls", "cd", "echo", "hostname", "uname",
+    "date", "env", "history", "which", "true", "false", "uptime", "tty",
+}
+_CRED_FLAGS = {"-u", "--username", "-p", "--password", "-H", "--hashes", "-k"}
+
+KIND_COLOR = {"access": RED, "creds": ORANGE, "recon": CYAN, "found": GREEN, "tool": PURPLE, "local": None}
+SMALL_W = 240
+SMALL_CHARS = 28
+
+
+def _tool(cap) -> str:
+    name = cap.tool or (os.path.basename(cap.argv[0]) if cap.argv else "")
+    return name.lower()
+
+
+def _step_kind(cap, new_keys) -> str:
+    """access > creds > recon > found > tool / local, from the tool and what the step found."""
+    if any(k[0] == "access" for k in new_keys):
+        return "access"
+    tool = _tool(cap)
+    if cap.kind == "import":
+        return "found" if new_keys else "tool"
+    if tool in CRED_TOOLS or ("-u" in (cap.argv or []) and _CRED_FLAGS & set(cap.argv or []) - {"-u"}):
+        return "creds"
+    if tool in RECON_TOOLS:
+        return "recon"
+    if new_keys:
+        return "found"
+    return "local" if tool in LOCAL_CMDS else "tool"
+
+
+def _builds_on(cap, order, first_value, first_host) -> tuple[int, str] | None:
+    """The closest earlier step whose result this command names (an exact IP / hostname /
+    username, or a subnet containing a host it found), and what it named."""
     if cap.kind != "run":
         return None
     matched: dict[int, set[str]] = {}
@@ -369,35 +476,61 @@ def _builds_on(cap, order, first_value, first_host) -> str | None:
         return None
     src = max(matched, key=lambda s: order[s])
     vals = sorted(matched[src])
-    shown = ", ".join(vals[:2]) + ("…" if len(vals) > 2 else "")
-    return f"↳ builds on step {order[src] + 1} ({shown})"
+    return src, ", ".join(vals[:2]) + ("…" if len(vals) > 2 else "")
 
 
-def _new_facts(keys, props_of, identities, host_name) -> tuple[list[str], bool]:
-    hosts = sorted((k[1] for k in keys if k[0] == "host"), key=_ip_key)
-    services = sorted((k[1] for k in keys if k[0] == "service"),
-                      key=lambda k: (props_of[("service", k)]["proto"], props_of[("service", k)]["port"]))
+MAX_CALLOUT_LINES = 8
+
+
+def _callout(kind: str, title: str, body: list[str], limit: int = MAX_CALLOUT_LINES) -> str:
+    if len(body) > limit:
+        body = body[:limit - 1] + [f"… {len(body) - limit + 1} more (see the report)"]
+    return "\n".join([f"> [!{kind}] {title}", *(f"> {b}" for b in body)])
+
+
+def _plural(n: int, word: str) -> str:
+    return f"{n} {word}{'' if n == 1 else 's'}"
+
+
+def _fact_callouts(keys, props_of, identities, host_name) -> list[str]:
+    """The step's new facts as Obsidian callouts: access, weak settings, then what was found."""
+    hosts = {k[1] for k in keys if k[0] == "host"}
+    services = sorted((props_of[("service", k[1])] for k in keys if k[0] == "service"),
+                      key=lambda p: (_ip_key(p["ip"]), p["proto"], p["port"]))
     domains = sorted(k[1] for k in keys if k[0] == "domain")
-    accesses = [k[1] for k in keys if k[0] == "access"]
-    facts, danger = [], False
-    for ip in hosts:
+    accesses = sorted((props_of[("access", k[1])] for k in keys if k[0] == "access"),
+                      key=lambda p: (-_LEVEL_RANK.get(p["level"], 0), p["identity"], _ip_key(p["ip"])))
+    out = []
+    high = [a for a in accesses if _LEVEL_RANK.get(a["level"], 0) >= 2]
+    low = [a for a in accesses if _LEVEL_RANK.get(a["level"], 0) < 2]
+
+    def acc_line(a):
+        return f"**{_ident_label(identities.get(a['identity']), a['identity'])}** on " \
+               f"{host_name(a['ip'])} (`{a['ip']}`)"
+    if high:
+        out.append(_callout("danger", "Admin access", [acc_line(a) for a in high]))
+    if low:
+        out.append(_callout("success", "User access", [acc_line(a) for a in low]))
+    weak = [f"{flag} · `{p['ip']}` {p['port']}/{p['proto']}" for p in services for flag in weak_flags(p)]
+    if weak:
+        out.append(_callout("warning", "Weak settings", weak))
+
+    by_ip: dict[str, list[str]] = {}
+    for p in services:
+        by_ip.setdefault(p["ip"], []).append(f"{p['port']} {p.get('name') or '?'}")
+    lines = []
+    for ip in sorted(hosts | set(by_ip), key=_ip_key):
         name = host_name(ip)
-        facts.append(f"+ host `{ip}`" + (f" · {name}" if name != ip else ""))
-    for k in services:
-        p = props_of[("service", k)]
-        flags = weak_flags(p)
-        danger = danger or bool(flags)
-        facts.append(f"+ {p['port']}/{p['proto']} {p.get('name') or '?'} on `{p['ip']}`"
-                     + (f" — ⚠ {flags[0]}" if flags else ""))
-    facts += [f"+ domain `{d}`" for d in domains]
-    for k in accesses:
-        p = props_of[("access", k)]
-        danger = danger or _LEVEL_RANK.get(p["level"], 0) >= 2
-        facts.append(f"+ **{p['level']}** access: {_ident_label(identities.get(p['identity']), p['identity'])} "
-                     f"on `{p['ip']}`")
-    if not facts:
-        facts.append("_no new facts_")
-    return facts, danger
+        label = f"`{ip}`" + (f" {name}" if name != ip else "") + ("" if ip in hosts else " (known)")
+        ports = by_ip.get(ip)
+        lines.append(label + (f" · {', '.join(ports)}" if ports else ""))
+    lines += [f"domain `{d}`" for d in domains]
+    if lines:
+        parts = [_plural(len(hosts), "host")] if hosts else []
+        parts += [_plural(len(services), "service")] if services else []
+        parts += [_plural(len(domains), "domain")] if domains else []
+        out.append(_callout("info", "New: " + " · ".join(parts), lines))
+    return out
 
 
 def write(store: Store, path: Path) -> dict[str, int]:

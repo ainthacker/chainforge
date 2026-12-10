@@ -74,6 +74,8 @@ def test_strip_added_output_and_display():
     cmd = "nmap -sV 10.0.0.1 -oX /home/u/.chainforge/artifacts/3/nmap.xml"
     assert canvas._strip_added_output(cmd) == "nmap -sV 10.0.0.1"
     assert canvas._strip_added_output("nmap -oX myscan.xml 10.0.0.1") == "nmap -oX myscan.xml 10.0.0.1"
+    assert canvas.display_argv(["nmap", "-sV", "x", "-oX", "/a b/My Eng/.chainforge/artifacts/1/nmap.xml"]) \
+        == "nmap -sV x"
     assert canvas._display_cmd("nxc smb x -u a -p s3cret -oX /x/.chainforge/artifacts/1/n.xml") == \
         "nxc smb x -u a -p ***"
     assert canvas._redact_cmd("nxc smb x -u a -H aad3:31d6") == "nxc smb x -u a -H ***"
@@ -85,7 +87,7 @@ def test_unparsed_note_wording():
             self.exit_code = code
     assert "not found" in canvas.unparsed_note(C(127))
     assert "code 2" in canvas.unparsed_note(C(2))
-    assert "no parser" in canvas.unparsed_note(C(0))
+    assert "printed nothing" in canvas.unparsed_note(C(0))
 
 
 def test_height_accounts_for_headings():
@@ -112,8 +114,8 @@ def test_summary_shows_findings_access_and_duplicates(ws):
     _import(ws, FIX / "nmap_basic.xml", NXC)
     s = _ids(_doc(ws))["cf-summary"]
     assert s["color"] == canvas.RED
-    assert "## Findings" in s["text"] and "Administrative access" in s["text"]
-    assert "## Proven access" in s["text"]
+    assert "> [!danger] Findings (" in s["text"] and "Administrative access" in s["text"]
+    assert "> [!success] Proven access" in s["text"]
     assert "lab.local\\jdoe → **admin** on ws01.lab.local (`10.10.10.20`)" in s["text"]
     assert "may be the same machine" in s["text"]
 
@@ -124,17 +126,21 @@ def test_card_lists_only_new_facts_and_counts_confirmations(ws):
     _import(ws, FIX / "nmap_basic.xml", FIX / "nmap_followup.xml")
     nodes = _ids(_doc(ws))
     s1, s2 = nodes["cf-step-1"]["text"], nodes["cf-step-2"]["text"]
-    assert "+ host `10.10.10.5`" in s1 and "+ host `10.10.10.20`" in s1
-    assert "+ 80/tcp http on `10.10.10.20`" in s2
-    assert "+ host `10.10.10.5`" not in s2
+    assert "> [!info] New: 2 hosts · 5 services" in s1
+    assert "`10.10.10.5` dc01.lab.local · 53 domain, 88 kerberos-sec, 445 microsoft-ds" in s1
+    assert "> [!warning] Weak settings\n> SMB signing not required · `10.10.10.20` 445/tcp" in s1
+    assert "`10.10.10.20` ws01.lab.local (known) · 80 http" in s2
+    assert "10.10.10.5" not in s2
     assert "re-confirmed" in s2
+    assert "#found" in s1 and nodes["cf-step-1"]["color"] == canvas.GREEN
 
 
 def test_card_shows_access_and_turns_red(ws):
     _import(ws, FIX / "nmap_basic.xml", NXC)
     s2 = _ids(_doc(ws))["cf-step-2"]
-    assert "+ domain `lab.local`" in s2["text"]
-    assert "+ **admin** access: lab.local\\jdoe on `10.10.10.20`" in s2["text"]
+    assert "domain `lab.local`" in s2["text"] and "#access" in s2["text"]
+    assert "> [!danger] Admin access\n> **lab.local\\jdoe** on ws01.lab.local (`10.10.10.20`)" in s2["text"]
+    assert "> [!success] User access" in s2["text"]
     assert s2["color"] == canvas.RED
 
 
@@ -152,7 +158,9 @@ def test_steps_without_facts_show_what_the_command_printed(ws, tmp_path, monkeyp
     cap = ws.store.start_capture("run", argv=["nmap", "-sV", "x"], cwd=".")
     ws.store.finish_capture(cap, 2)
     nodes = _ids(_doc(ws))
-    assert nodes["cf-step-1"]["text"] == "**Step 1** · `whoami`\n```\ntural\n```"
+    assert nodes["cf-step-1"]["text"] == "**Step 1** · `whoami` ✓ #local\n`tural`"
+    assert nodes["cf-step-1"]["width"] == canvas.SMALL_W and "color" not in nodes["cf-step-1"]
+    assert nodes["cf-step-2"]["width"] == canvas.CARD_W and nodes["cf-step-2"]["color"] == canvas.PURPLE
     many = nodes["cf-step-2"]["text"]
     assert "line6" in many and "line7" not in many and "3 more line(s) in the evidence" in many
     assert "command not found" in nodes["cf-step-3"]["text"]
@@ -173,8 +181,15 @@ def test_shown_output_masks_secrets(ws, tmp_path, monkeypatch):
     )
     (bindir / "leaky").chmod(0o755)
     monkeypatch.setenv("PATH", f"{bindir}:/usr/bin:/bin")
+    (bindir / "nxctry").write_text(
+        "#!/bin/sh\necho 'SMB 10.0.0.5 445 DC01 [-] lab.local\\\\svc:Winter2025! STATUS_LOGON_FAILURE'\n"
+        "echo 'tried Hunter-77 again'\n")
+    (bindir / "nxctry").chmod(0o755)
+    main(["run", "--", "nxctry", "smb", "10.0.0.5", "-u", "svc", "-p", "Hunter-77"])
+    tried = _ids(_doc(ws))["cf-step-1"]["text"]
+    assert "Winter2025" not in tried and "Hunter-77" not in tried and "lab.local\\svc:***" in tried
     main(["run", "--", "leaky"])
-    text = _ids(_doc(ws))["cf-step-1"]["text"]
+    text = _ids(_doc(ws))["cf-step-2"]["text"]
     assert "/Users/someone/Desktop/Projects/a-rather-long-engagement-folder-name" in text  # paths stay
     for secret in ("Summer2024", "31d6cfe0d16ae931b73c59d7e0c089c0", "eyJhbGci", "sk-live", "doIFmjCC"):
         assert secret not in text
@@ -314,3 +329,37 @@ def test_scan_with_no_live_hosts_shows_nmaps_own_words(ws, tmp_path, monkeypatch
     main(["run", "--", "nmap", "-sV", "10.10.10.161"])
     text = _ids(_doc(ws))["cf-step-1"]["text"]
     assert "Host seems down" in text and "no parser" not in text
+
+
+def test_step_kinds_and_colours(ws, fake_tools):
+    main(["run", "--", "nmap", "-sV", "10.10.10.0/24"])                        # recon
+    main(["run", "--", "nxc", "smb", "10.10.10.20", "-u", "jdoe", "-p", SECRET])  # access
+    (fake_tools / "nxcnone").write_text("#!/bin/sh\necho '[-] login failed'\n")
+    (fake_tools / "nxcnone").chmod(0o755)
+    main(["run", "--", "nxcnone", "smb", "10.10.10.5", "-u", "bob", "-p", SECRET])   # creds tried
+    nodes = _ids(_doc(ws))
+    assert "#recon" in nodes["cf-step-1"]["text"] and nodes["cf-step-1"]["color"] == canvas.CYAN
+    assert "#access" in nodes["cf-step-2"]["text"] and nodes["cf-step-2"]["color"] == canvas.RED
+    assert "#creds" in nodes["cf-step-3"]["text"] and nodes["cf-step-3"]["color"] == canvas.ORANGE
+    assert "` ✓ #" in nodes["cf-step-1"]["text"]
+
+
+def test_route_to_access_is_red(ws, fake_tools):
+    main(["run", "--", "nmap", "-sV", "10.10.10.0/24"])            # 1 finds .20
+    main(["run", "--", "whoami"])                                  # 2 noise in between
+    main(["run", "--", "nxc", "smb", "10.10.10.20", "-u", "jdoe", "-p", SECRET])  # 3 access, builds on 1
+    edges = _edges(_doc(ws))
+    path = edges["cf-path-1-3"]
+    assert path["color"] == canvas.RED and path["label"] == "led to access"
+    assert "color" not in edges["cf-then-1-2"] and "color" not in edges["cf-then-2-3"]
+
+
+def test_failed_command_shows_a_cross(ws, tmp_path, monkeypatch):
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    (bindir / "boom").write_text("#!/bin/sh\necho bad >&2\nexit 3\n")
+    (bindir / "boom").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bindir}:/usr/bin:/bin")
+    main(["run", "--", "boom"])
+    text = _ids(_doc(ws))["cf-step-1"]["text"]
+    assert "` ✗ 3 #tool" in text and "bad" in text
