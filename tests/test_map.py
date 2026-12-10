@@ -261,3 +261,22 @@ def test_refuses_to_start_an_engagement_in_home(tmp_path, monkeypatch, capsys):
     assert main(["run", "--", "true"]) == 1
     assert "inside a folder for this engagement" in capsys.readouterr().err
     assert not (tmp_path / ".chainforge").exists()
+
+
+def test_scan_with_no_live_hosts_says_so_not_no_parser(ws, tmp_path, monkeypatch):
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    (bindir / "nmap").write_text(
+        "#!/bin/sh\n"
+        'while [ "$#" -gt 0 ]; do if [ "$1" = "-oX" ]; then out="$2"; fi; shift; done\n'
+        "cat > \"$out\" <<'X'\n"
+        '<?xml version="1.0"?><nmaprun scanner="nmap" args="nmap"><runstats>'
+        '<hosts up="0" down="1" total="1"/></runstats></nmaprun>\n'
+        "X\n"
+        "echo 'Note: Host seems down.'\n"
+    )
+    (bindir / "nmap").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bindir}:/usr/bin:/bin")
+    main(["run", "--", "nmap", "-sV", "10.10.10.161"])
+    text = _ids(_doc(ws))["cf-step-1"]["text"]
+    assert "0 hosts up" in text and "no parser" not in text

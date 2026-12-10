@@ -121,7 +121,8 @@ def build(store: Store, now: str | None = None) -> str:
         w(f"{step}. **{_ts(cap.started_at)}** — {what} (capture #{cap.id})")
         slot = by_cap.get(cap.id)
         if not slot:
-            w(f"   - {unparsed_note(cap)[0].upper()}{unparsed_note(cap)[1:]}.")
+            note = unparsed_note(cap, any(a.parsed_by for a in artifacts_by_cap.get(cap.id, [])))
+            w(f"   - {note[0].upper()}{note[1:]}.")
             continue
         if slot["hosts"]:
             w(f"   - Identified {len(slot['hosts'])} host(s) and {len(slot['services'])} open service(s).")

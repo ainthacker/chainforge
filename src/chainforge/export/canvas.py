@@ -134,10 +134,14 @@ def _display_cmd(cmd: str) -> str:
     return _redact_cmd(_strip_added_output(cmd))
 
 
-def unparsed_note(cap) -> str:
-    """Why a step produced nothing, in plain words."""
+def unparsed_note(cap, parsed: bool = False) -> str:
+    """Why a step produced nothing, in plain words. ``parsed``: a parser read its output."""
     if cap.exit_code == 127:
         return "command not found (is the tool installed?)"
+    if parsed:
+        if cap.tool == "nmap":
+            return "scan finished: 0 hosts up (no reply from the target)"
+        return "output read; nothing found"
     if cap.exit_code not in (0, None):
         return f"command exited with code {cap.exit_code}; no output"
     return "output kept as evidence; no parser for this tool yet"
@@ -222,8 +226,11 @@ def build(store: Store) -> dict[str, Any]:
 
     order = {cap.id: i for i, cap in enumerate(captures)}
     files_of: dict[int, list[str]] = {}
+    parsed_caps: set[int] = set()
     for a in store.artifacts():
         files_of.setdefault(a.capture_id, []).append(a.original_name or a.path)
+        if a.parsed_by:
+            parsed_caps.add(a.capture_id)
 
     # --- summary card --------------------------------------------------------
     access = sorted((json.loads(r["props"]) for r in store.nodes("access")),
@@ -263,7 +270,7 @@ def build(store: Store) -> dict[str, Any]:
             else "import " + ", ".join(files_of.get(cap.id, []))
         head = f"**Step {i + 1}** · `{cmd}`"
         if cap.id not in touched:   # produced nothing: two lines
-            text, color = f"{head}\n_{unparsed_note(cap)}_", None
+            text, color = f"{head}\n_{unparsed_note(cap, cap.id in parsed_caps)}_", None
             h = _height(text, min_h=70)
         else:
             lines = [head, f"{_ts(cap.started_at)}" + (f" · exit {cap.exit_code}" if cap.kind == "run" else "")]
