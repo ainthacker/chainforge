@@ -88,9 +88,9 @@ shell profile (`~/.zshrc` or `~/.bashrc`), and every map and report is in the va
 export CHAINFORGE_HOME=~/Documents/vault/pentest
 ```
 
-To attach your own note to a step, use the long form:
-`cf run --note "found via spray" -- nxc smb …`. The long form also runs a tool that
-happens to be called `import`, `report`, `new`, `sessions`, `use` or `run`.
+To attach your own note to a step: `cf --note "found via spray" nxc smb …`.
+To run a tool whose name is also a cf command (`import`, `report`, `new`,
+`sessions`, `use`), put `--` first: `cf -- report …`. `cf --help` lists everything.
 
 ## The map
 

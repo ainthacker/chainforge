@@ -128,11 +128,26 @@ def test_short_form_runs_the_tool(tmp_path, monkeypatch, capfd):
     assert _expand(["import", "a.xml"]) == ["import", "a.xml"]
     assert _expand(["run", "--note", "x", "--", "id"]) == ["run", "--note", "x", "--", "id"]
     assert _expand(["--version"]) == ["--version"]
+    assert _expand(["--note", "via spray", "nxc", "smb", "x"]) == ["run", "--note", "via spray", "--", "nxc", "smb", "x"]
+    assert _expand(["--note=hi", "--", "report"]) == ["run", "--note", "hi", "--", "report"]
     monkeypatch.chdir(tmp_path)
     assert main([sys.executable, "-c", "print('hello'); raise SystemExit(3)"]) == 3   # exit code passes through
     assert "hello" in capfd.readouterr().out
     ws = Workspace.find()
     try:
         assert ws.store.captures()[0].argv[0] == sys.executable
+    finally:
+        ws.close()
+
+
+def test_help_does_not_list_run_and_notes_work(tmp_path, monkeypatch, capsys):
+    assert main(["--help"]) == 0
+    out = capsys.readouterr().out
+    assert "cf <tool>" in out and "cf --note TEXT" in out and "cf run" not in out
+    monkeypatch.chdir(tmp_path)
+    assert main(["--note", "first look", sys.executable, "-c", "print(1)"]) == 0
+    ws = Workspace.find()
+    try:
+        assert ws.store.captures()[0].note == "first look"
     finally:
         ws.close()

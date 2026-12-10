@@ -12,8 +12,9 @@ Every terminal writes to the same current session, whatever directory it is in.
 The first `cf <tool>` starts a session if there is none. Sessions live in
 ~/chainforge/ (or $CHAINFORGE_HOME); each holds its map, report and evidence.
 
-`cf <tool>` is short for `cf run -- <tool>` (the long form still works, and is
-needed only for `--note` or a tool literally named like a cf command).
+`cf <tool>` becomes `cf run -- <tool>` internally (`run` still works but is not
+shown in the help). `cf --note TEXT <tool>` adds a note; `cf -- <tool>` runs a
+tool named like a cf command.
 """
 
 from __future__ import annotations
@@ -88,7 +89,7 @@ def cmd_run(args: argparse.Namespace) -> int:
     if argv and argv[0] == "--":
         argv = argv[1:]
     if not argv:
-        _err("usage: cf <command> [args...]   (or: cf run --note TEXT -- <command> ...)")
+        _err("usage: cf <tool> [args...]   (or: cf --note TEXT <tool> ...)")
         return 2
     ws = _open_or_start()
     try:
@@ -180,6 +181,25 @@ def cmd_use(args: argparse.Namespace) -> int:
     return 0
 
 
+HELP = f"""\
+ChainForge {__version__}: see your attack chain and findings.
+
+  cf <tool> [args...]        run a tool, keep its output, update the map
+  cf --note TEXT <tool> ...  the same, with your own note on the step
+  cf import FILE...          add output files produced elsewhere
+  cf report                  write the Markdown report
+
+  cf new [label]             start a new session
+  cf sessions                list sessions (* = current)
+  cf use <n|name>            switch every terminal to another session
+
+  cf -- <tool> ...           run a tool whose name is a cf command (e.g. one called "report")
+  cf --version               show the version
+
+Example:  cf nmap -sV 10.10.10.0/24
+"""
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="cf", description="ChainForge: see your attack chain and findings.",
@@ -189,7 +209,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     sub = p.add_subparsers(dest="cmd", required=True)
 
-    s = sub.add_parser("run", help="run a tool, keep its output, update the attack map")
+    s = sub.add_parser("run")   # internal: `cf <tool>` becomes `cf run -- <tool>`
     s.add_argument("--note", help="your own note for this step")
     s.add_argument("command", nargs=argparse.REMAINDER, help="-- <command> [args...]")
     s.set_defaults(func=cmd_run)
@@ -220,15 +240,24 @@ COMMANDS = {"run", "import", "report", "new", "sessions", "use"}
 
 def _expand(argv: list[str]) -> list[str]:
     """`cf nmap -sV x` -> `cf run -- nmap -sV x`. cf's own commands and options pass through."""
-    if not argv or argv[0] in COMMANDS or argv[0] in ("-h", "--help", "--version"):
+    note: list[str] = []
+    if argv and argv[0].startswith("--note="):
+        note, argv = ["--note", argv[0].split("=", 1)[1]], argv[1:]
+    elif argv and argv[0] == "--note" and len(argv) >= 2:
+        note, argv = ["--note", argv[1]], argv[2:]
+    if not note and (not argv or argv[0] in COMMANDS or argv[0] in ("-h", "--help", "--version")):
         return argv
-    if argv[0] == "--":
+    if argv and argv[0] == "--":
         argv = argv[1:]
-    return ["run", "--", *argv]
+    return ["run", *note, "--", *argv]
 
 
 def main(argv: list[str] | None = None) -> int:
-    args = build_parser().parse_args(_expand(list(sys.argv[1:] if argv is None else argv)))
+    raw = list(sys.argv[1:] if argv is None else argv)
+    if not raw or raw[0] in ("-h", "--help", "help"):
+        print(HELP, end="")
+        return 0 if raw else 2
+    args = build_parser().parse_args(_expand(raw))
     try:
         return args.func(args)
     except WorkspaceError as e:
