@@ -1,0 +1,24 @@
+# Copy to ~/.config/chainforge/mappings/<tool>.toml (all engagements)
+# or <engagement>/.chainforge/mappings/<tool>.toml (this engagement only),
+# then edit. Check it with:  cf mappings --test <sample-output-file>
+#
+# A mapping is plain data: it can only describe hosts, services and domains.
+
+name = "my-tool"          # short id: letters, digits, . _ -
+version = "1"             # bump when you change it; outputs are re-parsed
+description = "What this maps"
+format = "jsonl"          # json (one document) | jsonl (one object per line) | csv
+records = ""              # json only: dotted path to the list of records
+detect = ["ip", "port"]   # field paths that must exist in the first record
+
+[[emit]]
+type = "HostSeen"         # HostSeen | ServiceSeen | DomainInfo
+ip = "ip"                 # dotted path into the record (csv: column name)
+hostnames = "host"        # a single value or a list
+
+[[emit]]
+type = "ServiceSeen"
+ip = "ip"
+port = "port"
+proto = { const = "tcp" } # fixed value
+name = "service"

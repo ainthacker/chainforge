@@ -23,6 +23,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from ..model import stronger
 from ..store import Store
 
 PREFIX = "cf-"
@@ -131,12 +132,15 @@ def build(store: Store) -> dict[str, Any]:
 
     # What each capture proved about each host, to label the timeline arrows.
     cap_host: dict[tuple[int, str], set[str]] = {}
+    cap_conf: dict[tuple[int, str], str] = {}
     ident_evidence: dict[str, list[str]] = {}
     for row in store.observations():
         data = json.loads(row["data"])
         ip = data.get("ip")
         if ip:
             cap_host.setdefault((row["capture_id"], ip), set()).add(row["type"])
+            cap_conf[(row["capture_id"], ip)] = stronger(cap_conf.get((row["capture_id"], ip)),
+                                                         data.get("confidence") or "parsed")
         if row["type"] == "IdentityFound":
             ikey = _ident_key(data.get("domain"), data["username"])
             ident_evidence.setdefault(ikey, [])
@@ -150,12 +154,15 @@ def build(store: Store) -> dict[str, Any]:
         return (fq or names or [ip])[0]
 
     # --- summary -----------------------------------------------------------
+    confirmed = {ip for ip, p in host_props.items() if p.get("confidence") != "mentioned"}
     captures = store.captures()
     summary = [
         f"# {store.meta('engagement') or 'Engagement'}",
-        f"**{len(hosts)}** hosts · **{sum(len(v) for v in services_by_ip.values())}** open services "
-        f"· **{len(identities)}** working accounts · **{len(captures)}** commands captured",
+        f"**{len(confirmed)}** hosts · **{sum(len(v) for ip, v in services_by_ip.items() if ip in confirmed)}** "
+        f"open services · **{len(identities)}** working accounts · **{len(captures)}** commands captured",
     ]
+    if len(confirmed) < len(hosts):
+        summary.append(f"_+{len(hosts) - len(confirmed)} address(es) only mentioned in command output_")
     if domains:
         summary.append("Domains: " + ", ".join(f"`{d}`" for d in domains))
     if access:
@@ -210,7 +217,10 @@ def build(store: Store) -> dict[str, Any]:
         ip = p["ip"]
         gid = f"{PREFIX}host-{ip}"
         names = p.get("hostnames") or []
+        mentioned_only = p.get("confidence") == "mentioned"
         header = [f"## {ip}"]
+        if mentioned_only:
+            header.append("_Only mentioned in command output; not confirmed by a scan._")
         if names:
             header.append(" · ".join(names))
         details = [x for x in (p.get("os"), p.get("mac") and f"MAC {p['mac']}") if x]
@@ -239,6 +249,8 @@ def build(store: Store) -> dict[str, Any]:
                 flags = weak_flags(s)
                 any_flag = any_flag or bool(flags)
                 lines = [f"**{s['port']}/{s['proto']}** {s.get('name') or '?'}"]
+                if s.get("confidence") == "mentioned":
+                    lines.append("_mentioned only_")
                 prod = " ".join(x for x in (s.get("product"), s.get("version")) if x)
                 if prod:
                     lines.append(prod)
@@ -257,6 +269,8 @@ def build(store: Store) -> dict[str, Any]:
         label = ip + (f" · {host_name(ip)}" if names else "")
         if has_admin:
             label += " · ADMIN ACCESS"
+        elif mentioned_only:
+            label += " · mentioned only"
         nodes.append(_Node(gid, "group", HOSTS_X, y, group_w, gh, label=label,
                            color=RED if (any_flag or has_admin) else None))
         nodes.extend(children)
@@ -270,7 +284,8 @@ def build(store: Store) -> dict[str, Any]:
                 "id": f"{PREFIX}e-cap{cap_id}-{ip}",
                 "fromNode": f"{PREFIX}cap-{cap_id}", "fromSide": "right",
                 "toNode": gid, "toSide": "left", "toEnd": "arrow",
-                "label": "authenticated" if proved_access else "discovered",
+                "label": "authenticated" if proved_access else
+                         ("mentioned" if cap_conf.get((cap_id, ip)) == "mentioned" else "discovered"),
                 **({"color": ORANGE} if proved_access else {}),
             })
 

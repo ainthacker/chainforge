@@ -21,6 +21,7 @@ import json
 from dataclasses import dataclass, field
 from typing import Any
 
+from .model import CONFIDENCE_RANK, stronger
 from .store import Store
 
 LEVELS = {"user": 1, "admin": 2, "system": 3}
@@ -68,17 +69,20 @@ def rebuild(store: Store) -> dict[str, int]:
     # (src kind, src key, dst kind, dst key, edge kind, when, obs id)
     links: list[tuple[str, str, str, str, str, str | None, int]] = []
 
-    def host(ip: str) -> _Acc:
-        return hosts.setdefault(ip, _Acc("host", ip, {"ip": ip, "hostnames": []}))
+    def host(ip: str, conf: str) -> _Acc:
+        h = hosts.setdefault(ip, _Acc("host", ip, {"ip": ip, "hostnames": [], "confidence": "mentioned"}))
+        h.props["confidence"] = stronger(h.props["confidence"], conf)
+        return h
 
     for row in store.observations():
         data = json.loads(row["data"])
         when = row["observed_at"]
         oid = row["id"]
         t = row["type"]
+        conf = data.pop("confidence", None) or "parsed"
 
         if t == "HostSeen":
-            h = host(data["ip"])
+            h = host(data["ip"], conf)
             h.seen(when, oid)
             for name in data.get("hostnames") or []:
                 _add_unique(h.props["hostnames"], name)
@@ -87,16 +91,19 @@ def rebuild(store: Store) -> dict[str, int]:
 
         elif t == "ServiceSeen":
             ip = data["ip"]
-            host(ip)
+            host(ip, conf)
             key = f"{ip}/{data['proto']}/{data['port']}"
             s = services.setdefault(
                 key,
                 _Acc("service", key, {"ip": ip, "port": data["port"], "proto": data["proto"],
-                                      "props": {}, "scripts": {}}),
+                                      "props": {}, "scripts": {}, "confidence": "mentioned"}),
             )
             s.seen(when, oid)
-            for k in ("state", "name", "product", "version", "extrainfo"):
-                _set_if(s.props, k, data.get(k))
+            # A weaker observation never overwrites what a stronger one said.
+            if CONFIDENCE_RANK.get(conf, 0) >= CONFIDENCE_RANK.get(s.props["confidence"], 0):
+                for k in ("state", "name", "product", "version", "extrainfo"):
+                    _set_if(s.props, k, data.get(k))
+            s.props["confidence"] = stronger(s.props["confidence"], conf)
             s.props["props"].update(data.get("props") or {})
             s.props["scripts"].update(data.get("scripts") or {})
             links.append(("host", ip, "service", key, "runs", when, oid))
@@ -106,7 +113,7 @@ def rebuild(store: Store) -> dict[str, int]:
             d = domains.setdefault(name, _Acc("domain", name, {"domain": name}))
             d.seen(when, oid)
             if data.get("ip"):
-                host(data["ip"])
+                host(data["ip"], conf)
                 links.append(("host", data["ip"], "domain", name, "member_of", when, oid))
 
         elif t == "IdentityFound":
@@ -126,7 +133,7 @@ def rebuild(store: Store) -> dict[str, int]:
                 "username": data["username"], "secret_types": [], "fingerprints": [],
             }))
             ip = data["ip"]
-            host(ip)
+            host(ip, conf)
             akey = f"{ikey}@{ip}"
             a = access.setdefault(akey, _Acc("access", akey, {
                 "identity": ikey, "ip": ip, "level": "user", "via": [],

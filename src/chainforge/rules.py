@@ -65,7 +65,10 @@ def _load(store: Store) -> _Graph:
     hosts = {r["key"]: json.loads(r["props"]) for r in store.nodes("host")}
     services, service_ev = [], {}
     for r in store.nodes("service"):
-        services.append(json.loads(r["props"]))
+        p = json.loads(r["props"])
+        if p.get("confidence") == "mentioned":
+            continue  # only appeared in free text: not enough for a finding
+        services.append(p)
         service_ev[r["key"]] = _evidence(store, r["id"])
     identities = {r["key"]: json.loads(r["props"]) for r in store.nodes("identity")}
     access, access_ev = [], {}

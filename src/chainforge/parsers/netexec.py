@@ -115,7 +115,7 @@ def _success(proto: str, ip: str, host: str, rest: str, loc: str) -> Iterator[Ob
         return  # null/guest sessions prove nothing about an account
     secret_type = "hash" if _NT_HASH.match(secret) else "password"
     yield IdentityFound(locator=loc, domain=domain, username=user, secret_type=secret_type,
-                        secret_ref=fingerprint(secret) if secret else None)
+                        secret_ref=fingerprint(secret) if secret else None, confidence="proven")
     level = "admin" if re.search(r"\((Pwn3d!|admin)\)", tail, re.I) else "user"
     yield AccessGained(locator=loc, domain=domain, username=user, ip=ip, level=level,
-                       via=proto.lower())
+                       via=proto.lower(), confidence="proven")

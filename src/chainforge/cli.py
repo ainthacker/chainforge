@@ -256,6 +256,53 @@ def cmd_report(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_mappings(args: argparse.Namespace) -> int:
+    from .parsers import generic, mapping, pick_parser, registry
+
+    try:
+        ws = Workspace.find()
+    except WorkspaceError:
+        ws = None  # listing and testing work outside a workspace too
+    try:
+        parsers, errors = registry(ws)
+        if args.test:
+            sample = Path(args.test).expanduser()
+            if not sample.is_file():
+                _err(f"not a file: {sample}")
+                return 2
+            p = pick_parser(sample, parsers)
+            if p is None:
+                p = generic if generic.detect(sample) else None
+            if p is None:
+                print("No parser recognises this file.")
+                return 1
+            obs = list(p.parse(sample))
+            print(f"Recognised by {p.NAME}@{p.VERSION}: {len(obs)} observation(s)")
+            for o in obs[: args.limit]:
+                fields = ", ".join(f"{k}={v}" for k, v in o.data().items() if v not in (None, "", [], {}))
+                print(f"  {o.TYPE:<12} {o.locator:<12} {fields}")
+            if len(obs) > args.limit:
+                print(f"  ... {len(obs) - args.limit} more")
+            return 0
+        print("Parsers, in the order they are tried:")
+        for p in parsers:
+            if isinstance(p, mapping.Mapping):
+                print(f"  {p.NAME:<22} mapping  {p.source}")
+            else:
+                print(f"  {p.NAME:<22} built-in")
+        print(f"  {'generic':<22} fallback (addresses mentioned in text)")
+        print(f"\nAdd your own: {mapping.user_dir()}/<tool>.toml (all engagements)")
+        if ws is not None:
+            print(f"           or {ws.root / 'mappings'}/<tool>.toml (this engagement)")
+        print(f"Template:     {mapping.builtin_dir() / 'TEMPLATE.toml.example'}")
+        for e in errors:
+            _err(f"mapping skipped: {e}")
+    finally:
+        if ws is not None:
+            ws.close()
+    return 0
+
+
 def _ip_sort_key(ip: str):
     try:
         return (0, ipaddress.ip_address(ip))
@@ -307,6 +354,11 @@ def build_parser() -> argparse.ArgumentParser:
     s = sub.add_parser("report", help="write a Markdown report (summary, chain, findings, evidence)")
     s.add_argument("-o", "--output", help="path of the .md file (default: <engagement>-report.md)")
     s.set_defaults(func=cmd_report)
+
+    s = sub.add_parser("mappings", help="list parsers and mapping files; test one on a sample")
+    s.add_argument("--test", metavar="FILE", help="show what would be parsed from FILE (nothing is imported)")
+    s.add_argument("--limit", type=int, default=20, help="observations to show with --test")
+    s.set_defaults(func=cmd_mappings)
 
     s = sub.add_parser("access", help="list proven access (account -> host, level)")
     s.set_defaults(func=cmd_access)

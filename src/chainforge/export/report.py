@@ -79,8 +79,8 @@ def build(store: Store, now: str | None = None) -> str:
     counts: dict[str, int] = {}
     for f in findings:
         counts[f.severity] = counts.get(f.severity, 0) + 1
-    n_services = sum(len(v) for v in services.values())
-    w(f"- **{len(hosts)}** hosts and **{n_services}** open services identified"
+    n_services = sum(1 for v in services.values() for s in v if s.get("confidence") != "mentioned")
+    w(f"- **{sum(1 for p in hosts.values() if p.get('confidence') != 'mentioned')}** hosts and **{n_services}** open services identified"
       + (f" in domain(s) {', '.join(f'`{d}`' for d in domains)}" if domains else "") + ".")
     w(f"- **{len(identities)}** working account(s); "
       f"**{len({a['ip'] for a in access if a['level'] != 'user'})}** host(s) reached with administrative rights.")
@@ -99,8 +99,11 @@ def build(store: Store, now: str | None = None) -> str:
     by_cap: dict[int, dict[str, set]] = {}
     for row in store.observations():
         d = json.loads(row["data"])
-        slot = by_cap.setdefault(row["capture_id"], {"hosts": set(), "services": set(), "access": set()})
-        if row["type"] == "HostSeen":
+        slot = by_cap.setdefault(row["capture_id"], {"hosts": set(), "services": set(), "access": set(),
+                                                     "mentioned": set()})
+        if d.get("confidence") == "mentioned":
+            slot["mentioned"].add(d["ip"])
+        elif row["type"] == "HostSeen":
             slot["hosts"].add(d["ip"])
         elif row["type"] == "ServiceSeen":
             slot["services"].add((d["ip"], d["port"]))
@@ -123,6 +126,8 @@ def build(store: Store, now: str | None = None) -> str:
         if not slot:
             w("   - Output kept as evidence; not parsed.")
             continue
+        if slot["mentioned"] and not slot["hosts"]:
+            w(f"   - Output mentions {len(slot['mentioned'])} address(es); not confirmed (no parser for this tool).")
         if slot["hosts"]:
             w(f"   - Identified {len(slot['hosts'])} host(s) and {len(slot['services'])} open service(s).")
         for key, ip, level in sorted(slot["access"], key=lambda t: (t[2] == "user", t[0], _ip_key(t[1]))):
@@ -147,6 +152,8 @@ def build(store: Store, now: str | None = None) -> str:
     w("|---|---|---|---|---|")
     for ip in sorted(hosts, key=_ip_key):
         p = hosts[ip]
+        if p.get("confidence") == "mentioned":
+            continue
         svcs = ", ".join(f"{s['port']}/{s['proto']} {s.get('name') or ''}".strip()
                          for s in sorted(services.get(ip, []), key=lambda s: (s["proto"], s["port"])))
         acc = ", ".join(f"{ident_label(a['identity'])} ({a['level']})" for a in access if a["ip"] == ip)
@@ -154,6 +161,12 @@ def build(store: Store, now: str | None = None) -> str:
         w(f"| {ip} | {_md(', '.join(names))} | {_md(p.get('os') or '')} "
           f"| {_md(svcs)} | {_md(acc)} |")
     w("")
+
+    mentioned = sorted((ip for ip, p in hosts.items() if p.get("confidence") == "mentioned"), key=_ip_key)
+    if mentioned:
+        w("Only mentioned in command output (not confirmed by a scan): "
+          + ", ".join(f"`{ip}`" for ip in mentioned) + ".")
+        w("")
 
     # --- accounts ---------------------------------------------------------------
     w("## Accounts")

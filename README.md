@@ -85,6 +85,32 @@ not suggest attack steps.
 proved, in order), findings, asset and account tables (no secrets), open questions
 such as possible duplicate hosts, and the SHA-256 of every raw artifact.
 
+## Supporting more tools
+
+Parsers are tried in this order for every captured output:
+
+1. **Built-in parsers** for the core tools: nmap (XML) and NetExec.
+2. **Mapping files**: a few lines of TOML map a tool's JSON / JSONL / CSV output
+   to hosts, services and domains. No code, so anyone can write one safely.
+   masscan (`-oJ`) ships built in. Put your own in
+   `~/.config/chainforge/mappings/` (all engagements) or
+   `.chainforge/mappings/` (one engagement); a file with the same name
+   overrides a built-in one.
+3. **Generic extractor**: for any other text output, IP addresses and
+   `ip:port` pairs are recorded as *mentioned*: drawn faintly on the map,
+   listed separately in the report, and never used for findings.
+
+```bash
+cf mappings                          # what is loaded, and from where
+cf mappings --test sample.json       # dry run: what would be parsed (imports nothing)
+```
+
+Start from `src/chainforge/mappings/TEMPLATE.toml.example`.
+
+Every fact carries a confidence level: **proven** (a login succeeded),
+**parsed** (structured output) or **mentioned** (free text). A weaker fact never
+overwrites a stronger one.
+
 ## Architecture
 
 ```
@@ -102,6 +128,7 @@ evidence pointer, and a single resolver merges entities on strong keys only.
 - [x] M3 live Obsidian Canvas attack map (`cf canvas`)
 - [x] M4 NetExec parser, identities and proven access, duplicate-host review
 - [x] M5 evidence-backed findings, `cf findings`, `cf report` (Markdown)
+- [x] M6 mapping-file parsers (TOML), generic extractor, confidence levels
 
 ## Tests
 

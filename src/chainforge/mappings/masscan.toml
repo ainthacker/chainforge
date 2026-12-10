@@ -1,0 +1,20 @@
+# masscan JSON output, written with:  masscan ... -oJ scan.json
+# Each record is one open port on one address.
+name = "masscan-json"
+version = "1"
+description = "masscan JSON output (-oJ)"
+format = "json"
+records = ""
+detect = ["ip", "ports.0.port"]
+
+[[emit]]
+type = "HostSeen"
+ip = "ip"
+
+[[emit]]
+type = "ServiceSeen"
+each = "ports"
+ip = "ip"
+port = "@.port"
+proto = "@.proto"
+state = "@.status"
