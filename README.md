@@ -1,6 +1,6 @@
 # ChainForge
 
-<img width="1587" height="910" alt="2026-12-11_00-18-32" src="https://github.com/user-attachments/assets/a25e60d4-7f80-4bb5-9e04-4652cd5dd11f" />
+<img width="1446" height="811" alt="image_5ee3712443018d98" src="https://github.com/user-attachments/assets/a3220aad-90a4-470c-8222-4929668b7292" />
 
 See your attack chain while you work.
 
