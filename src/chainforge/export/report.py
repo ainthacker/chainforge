@@ -19,7 +19,7 @@ from typing import Any
 
 from ..rules import Finding, evaluate
 from ..store import Store
-from .canvas import _redact_cmd
+from .canvas import _display_cmd, unparsed_note
 
 SEVERITY_LABEL = {"critical": "Critical", "high": "High", "medium": "Medium", "low": "Low", "info": "Info"}
 
@@ -117,14 +117,14 @@ def build(store: Store, now: str | None = None) -> str:
     for cap in captures:
         step += 1
         if cap.kind == "run":
-            what = f"`{_redact_cmd(' '.join(cap.argv or []))}`"
+            what = f"`{_display_cmd(' '.join(cap.argv or []))}`"
         else:
             what = "imported " + ", ".join(f"`{a.original_name or a.path}`"
                                            for a in artifacts_by_cap.get(cap.id, []))
         w(f"{step}. **{_ts(cap.started_at)}** — {what} (capture #{cap.id})")
         slot = by_cap.get(cap.id)
         if not slot:
-            w("   - Output kept as evidence; not parsed.")
+            w(f"   - {unparsed_note(cap)[0].upper()}{unparsed_note(cap)[1:]}.")
             continue
         if slot["mentioned"] and not slot["hosts"]:
             w(f"   - Output mentions {len(slot['mentioned'])} address(es); not confirmed (no parser for this tool).")

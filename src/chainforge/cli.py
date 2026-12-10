@@ -37,40 +37,59 @@ def _analyze(ws: Workspace, force: bool = False) -> None:
     )
 
 
+def _canvas_targets(ws: Workspace) -> list[dict]:
+    """Live canvas files to refresh: [{path, view}]. Reads legacy single-path too."""
+    import json
+
+    raw = ws.store.meta("canvas_targets")
+    if raw:
+        try:
+            return [t for t in json.loads(raw) if t.get("path")]
+        except json.JSONDecodeError:
+            return []
+    legacy = ws.store.meta("canvas_path")
+    return [{"path": legacy, "view": "assets"}] if legacy else []
+
+
 def _refresh_canvas(ws: Workspace) -> None:
-    """Re-export the live canvas, if the operator turned one on with `cf canvas`."""
-    target = ws.store.meta("canvas_path")
-    if not target:
-        return
+    """Re-export every live canvas the operator turned on with `cf canvas`."""
     from .export import canvas
 
-    try:
-        canvas.write(ws.store, Path(target))
-    except OSError as e:
-        _err(f"could not update canvas {target}: {e}")
+    for t in _canvas_targets(ws):
+        try:
+            canvas.write(ws.store, Path(t["path"]), t.get("view", "assets"))
+        except OSError as e:
+            _err(f"could not update canvas {t['path']}: {e}")
 
 
 def cmd_canvas(args: argparse.Namespace) -> int:
+    import json
+
     from .export import canvas
 
     ws = Workspace.find()
     try:
         if args.off:
+            ws.store.set_meta("canvas_targets", "[]")
             ws.store.set_meta("canvas_path", "")
             print("Live canvas updates turned off.")
             return 0
+        view = args.view
         if args.output:
             path = Path(args.output).expanduser().resolve()
         else:
-            saved = ws.store.meta("canvas_path")
-            path = Path(saved) if saved else (ws.root.parent / f"{ws.engagement}.canvas").resolve()
+            suffix = "" if view == "assets" else f"-{view}"
+            path = (ws.root.parent / f"{ws.engagement}{suffix}.canvas").resolve()
         if path.suffix != ".canvas":
             _err("the output file must end in .canvas")
             return 2
-        stats = canvas.write(ws.store, path)
-        print(f"Wrote {path} ({stats['nodes']} nodes, {stats['edges']} edges)")
+        stats = canvas.write(ws.store, path, view)
+        print(f"Wrote {path} ({view} view, {stats['nodes']} nodes, {stats['edges']} edges)")
         if not args.once:
-            ws.store.set_meta("canvas_path", str(path))
+            targets = [t for t in _canvas_targets(ws) if Path(t["path"]).resolve() != path]
+            targets.append({"path": str(path), "view": view})
+            ws.store.set_meta("canvas_targets", json.dumps(targets))
+            ws.store.set_meta("canvas_path", "")  # migrated into canvas_targets
             print("It updates after every `cf run` / `cf import`. Keep it inside your Obsidian vault to view it.")
     finally:
         ws.close()
@@ -343,9 +362,11 @@ def build_parser() -> argparse.ArgumentParser:
     s.set_defaults(func=cmd_parse)
 
     s = sub.add_parser("canvas", help="export the attack map as an Obsidian Canvas, kept up to date")
-    s.add_argument("-o", "--output", help="path of the .canvas file (default: <engagement>.canvas)")
+    s.add_argument("-o", "--output", help="path of the .canvas file (default: <engagement>[-<view>].canvas)")
+    s.add_argument("--view", choices=("assets", "chain"), default="assets",
+                   help="assets: inventory layout (default). chain: one column per step, with 'used' links")
     s.add_argument("--once", action="store_true", help="write once; do not keep it updated")
-    s.add_argument("--off", action="store_true", help="stop updating the canvas after each capture")
+    s.add_argument("--off", action="store_true", help="stop updating every live canvas")
     s.set_defaults(func=cmd_canvas)
 
     s = sub.add_parser("findings", help="list findings proven by the captured evidence")

@@ -105,7 +105,7 @@ def test_unparsed_commands_still_appear_on_the_timeline(ws):
     run(ws, [sys.executable, "-c", "print('whoami-ish')"], echo=False)
     doc = _load(ws, "nmap_basic.xml")
     text = _by_id(doc)["cf-cap-1"]["text"]
-    assert "not mapped" in text and "exit 0" in text
+    assert "no parser for this tool yet" in text and "exit 0" in text
 
 
 def test_regeneration_keeps_operator_layout_and_hand_made_notes(ws, tmp_path):

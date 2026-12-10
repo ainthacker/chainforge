@@ -238,7 +238,7 @@ def test_unparsed_text_without_addresses_is_still_not_mapped(ws):
     parse_pending(ws)
     rebuild(ws.store)
     text = {n["id"]: n for n in canvas.build(ws.store)["nodes"]}["cf-cap-1"]["text"]
-    assert "not mapped" in text
+    assert "no parser for this tool yet" in text
 
 
 # -- cli -----------------------------------------------------------------------------

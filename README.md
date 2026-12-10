@@ -7,7 +7,8 @@ evidence immutable, and (in upcoming milestones) parses it into an attack-chain
 graph of hosts, services, identities and access states, each step traceable
 to the exact output that proves it.
 
-> Status: **M5** — nmap + NetExec parsing, live Obsidian Canvas attack map, findings and a Markdown report.
+> Status: **M7** — nmap + NetExec parsing, mapping files + generic extractor, two live
+> Obsidian Canvas views (inventory + attack chain), findings and a Markdown report.
 
 ## Install (dev)
 
@@ -22,7 +23,8 @@ python3 -m venv .venv
 cf init acme-internal          # creates ./.chainforge/ (private, mode 700)
 cf run -- nmap -sV 10.0.0.0/24 # runs as usual; output is also captured
 cf import burp-export.xml      # bring in files produced elsewhere
-cf canvas -o ~/vault/acme.canvas # live attack map for Obsidian (updates after every cf run)
+cf canvas -o ~/vault/acme.canvas              # live inventory map (updates after every cf run)
+cf canvas --view chain -o ~/vault/acme-chain.canvas  # live attack-chain story, one column per step
 cf run -- nxc smb 10.10.10.0/24 -u jdoe -p '...'  # proven logins become access on the map
 cf hosts --evidence            # hosts, services, and where each came from
 cf access                      # account -> host, level (user/admin)
@@ -65,6 +67,27 @@ across runs, and secrets typed on the command line (`-p`, `-H`, ...) are shown a
 Move boxes around or add your own notes and arrows in Obsidian: ChainForge only
 re-lays-out cards you have not moved, and never touches nodes it did not create.
 `cf canvas --off` stops the live updates.
+
+### Two views
+
+`--view assets` (the default) is the inventory above. `--view chain` tells the
+story instead: **one column per step**, left to right in the order you ran them.
+
+- Each command sits at the top of its column; the card below it lists only the
+  **new** facts that step produced (new hosts, services, domains, access), and
+  counts how many already-known facts it confirmed.
+- **Green arrows** join one step to the next.
+- **Cyan "used …" arrows** are drawn automatically: when a command's arguments
+  contain something an earlier step found (an IP, a hostname, a username), an
+  arrow links that earlier result to the command that used it. That is how
+  "nmap found `10.10.10.20` → I attacked it → it gave me `jdoe`" becomes a
+  visible chain without any manual wiring. Matching is exact, so the links are
+  deterministic.
+- A step that found nothing says why: no parser yet, `command not found`
+  (exit 127), or `command exited with code N` for an interrupted run.
+
+Keep both canvases in your vault to have the inventory and the chain side by side.
+`cf canvas --off` stops updating every live canvas.
 
 ## Findings and report
 
@@ -129,6 +152,7 @@ evidence pointer, and a single resolver merges entities on strong keys only.
 - [x] M4 NetExec parser, identities and proven access, duplicate-host review
 - [x] M5 evidence-backed findings, `cf findings`, `cf report` (Markdown)
 - [x] M6 mapping-file parsers (TOML), generic extractor, confidence levels
+- [x] M7 attack-chain canvas view (`cf canvas --view chain`) with automatic step links
 
 ## Tests
 

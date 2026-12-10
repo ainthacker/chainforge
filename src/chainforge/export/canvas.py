@@ -18,6 +18,7 @@ from __future__ import annotations
 import ipaddress
 import json
 import os
+import re
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -80,11 +81,31 @@ class _Node:
         return d
 
 
+def _line_weight(line: str) -> tuple[float, float]:
+    """(characters-per-line factor, vertical rows) for one line of markdown.
+
+    Obsidian renders headings larger than body text, so a heading both wraps
+    sooner and is taller. Returning both keeps `_height` from underestimating
+    cards whose first lines are headings (e.g. the summary card)."""
+    if line.startswith("# "):
+        return 0.55, 1.9
+    if line.startswith("## "):
+        return 0.70, 1.5
+    if line.startswith("### "):
+        return 0.80, 1.3
+    return 1.0, 1.0
+
+
 def _height(text: str, min_h: int = 80, width: int = CARD_W) -> int:
     """Rough rendered height: wrap at ~1 character per 8.5 px of card width."""
-    per_line = max(20, int((width - 30) / 8.5))
-    lines = sum(max(1, -(-len(line) // per_line)) for line in text.splitlines()) or 1
-    return max(min_h, lines * LINE_H + 30)
+    base = max(20, int((width - 30) / 8.5))
+    rows = 0.0
+    for line in text.splitlines() or [""]:
+        cpl_factor, row_factor = _line_weight(line)
+        per_line = max(8, int(base * cpl_factor))
+        wrapped = max(1, -(-len(line) // per_line))
+        rows += wrapped * row_factor
+    return max(min_h, int(rows * LINE_H + 40))
 
 
 def _ip_key(ip: str):
@@ -107,7 +128,22 @@ def weak_flags(svc_props: dict[str, Any]) -> list[str]:
     return out
 
 
-def build(store: Store) -> dict[str, Any]:
+VIEWS = ("assets", "chain")
+
+
+def build(store: Store, view: str = "assets") -> dict[str, Any]:
+    """Build a canvas document (no file I/O).
+
+    view="assets": the inventory layout (commands left, hosts/accounts right).
+    view="chain":  the attack story, one column per step, with "used" links
+                   showing which earlier result each command built on.
+    """
+    if view == "chain":
+        return _build_chain(store)
+    return _build_assets(store)
+
+
+def _build_assets(store: Store) -> dict[str, Any]:
     """Build the canvas document from the current graph (no file I/O)."""
     nodes: list[_Node] = []
     edges: list[dict[str, Any]] = []
@@ -196,14 +232,14 @@ def build(store: Store) -> dict[str, Any]:
         if cap.kind == "run":
             cmd = " ".join(cap.argv or [])
             title = f"**#{cap.id}** · {cap.tool or 'command'}"
-            body = [title, f"`{_redact_cmd(cmd)}`", f"{_ts(cap.started_at)} · exit {cap.exit_code}"]
+            body = [title, f"`{_display_cmd(cmd)}`", f"{_ts(cap.started_at)} · exit {cap.exit_code}"]
         else:
             names = ", ".join(a.original_name or a.path for a in artifacts_by_cap.get(cap.id, []))
             body = [f"**#{cap.id}** · import", f"`{names}`", _ts(cap.started_at)]
         if cap.note:
             body.append(f"_{cap.note}_")
         if cap.id not in parsed_caps:
-            body.append("_output kept as evidence; not mapped (no parser for this tool yet)_")
+            body.append(f"_{unparsed_note(cap)}_")
         text = "\n".join(body)
         nodes.append(_Node(f"{PREFIX}cap-{cap.id}", "text", TIMELINE_X, y, TIMELINE_W, _height(text, width=TIMELINE_W),
                            text=text))
@@ -339,6 +375,187 @@ def build(store: Store) -> dict[str, Any]:
     return {"nodes": [n.to_json() for n in groups + others], "edges": edges}
 
 
+# --- chain view --------------------------------------------------------------
+
+CHAIN_COL_W = 400
+CHAIN_CARD_W = 360
+CHAIN_GAP = 28
+
+# A value in a command's arguments that an earlier step produced. Tokens are
+# split on these so "-u=jdoe" or "DOMAIN\\jdoe" still match a known username.
+_TOKEN_SPLIT = re.compile(r"[\\=@:,]")
+
+
+def _candidates(token: str) -> set[str]:
+    out = {token.lower()}
+    for part in _TOKEN_SPLIT.split(token):
+        if part:
+            out.add(part.lower())
+    return out
+
+
+def _build_chain(store: Store) -> dict[str, Any]:
+    """One column per step: the command, the new facts it produced, and arrows
+    from an earlier step's results to the command that used them."""
+    nodes: list[_Node] = []
+    edges: list[dict[str, Any]] = []
+    captures = store.captures()
+    if not captures:
+        text = f"# {store.meta('engagement') or 'Engagement'}\n\nNo commands captured yet.\n" \
+               "Run tools through `cf run` and the chain builds itself."
+        nodes.append(_Node(f"{PREFIX}summary", "text", 0, 0, CHAIN_CARD_W, _height(text, width=CHAIN_CARD_W),
+                           text=text, color=PURPLE))
+        return {"nodes": [n.to_json() for n in nodes], "edges": edges}
+
+    identities = {r["key"]: json.loads(r["props"]) for r in store.nodes("identity")}
+    host_props = {r["key"]: json.loads(r["props"]) for r in store.nodes("host")}
+
+    def host_name(ip: str) -> str:
+        names = host_props.get(ip, {}).get("hostnames") or []
+        fq = [n for n in names if "." in n]
+        return (fq or names or [ip])[0]
+
+    # Which step first introduced each node, and which steps later confirmed it.
+    intro: dict[tuple[str, str], int] = {}
+    touched: dict[int, set[tuple[str, str]]] = {}
+    node_props: dict[tuple[str, str], dict[str, Any]] = {}
+    for kind in ("host", "service", "access", "domain", "identity"):
+        for r in store.nodes(kind):
+            caps = sorted({e["capture_id"] for e in store.evidence_for_node(r["id"])})
+            if not caps:
+                continue
+            key = (kind, r["key"])
+            intro[key] = caps[0]
+            node_props[key] = json.loads(r["props"])
+            for c in caps:
+                touched.setdefault(c, set()).add(key)
+
+    # First step that mentioned each literal value, for the "used" links.
+    first_value: dict[str, int] = {}
+    for row in store.observations():
+        d = json.loads(row["data"])
+        cap = row["capture_id"]
+        for v in _literal_values(d):
+            first_value.setdefault(v.lower(), cap)
+
+    new_by_cap: dict[int, list[tuple[str, str]]] = {}
+    for key, cap in intro.items():
+        new_by_cap.setdefault(cap, []).append(key)
+
+    artifacts_by_cap: dict[int, list[Any]] = {}
+    for a in store.artifacts():
+        artifacts_by_cap.setdefault(a.capture_id, []).append(a)
+
+    # --- command cards (top row) ---------------------------------------------
+    cmd_h: dict[int, int] = {}
+    cmd_text: dict[int, str] = {}
+    order = {cap.id: i for i, cap in enumerate(captures)}
+    for cap in captures:
+        if cap.kind == "run":
+            head = f"**Step {order[cap.id] + 1} · #{cap.id}** · {cap.tool or 'command'}"
+            body = [head, f"`{_display_cmd(' '.join(cap.argv or []))}`",
+                    f"{_ts(cap.started_at)} · exit {cap.exit_code}"]
+        else:
+            names = ", ".join(a.original_name or a.path for a in artifacts_by_cap.get(cap.id, []))
+            body = [f"**Step {order[cap.id] + 1} · #{cap.id}** · import", f"`{names}`", _ts(cap.started_at)]
+        if cap.note:
+            body.append(f"_{cap.note}_")
+        cmd_text[cap.id] = "\n".join(body)
+        cmd_h[cap.id] = _height(cmd_text[cap.id], min_h=70, width=CHAIN_CARD_W)
+
+    found_y = max(cmd_h.values()) + CHAIN_GAP
+
+    # --- found cards + edges --------------------------------------------------
+    for cap in captures:
+        i = order[cap.id]
+        x = i * CHAIN_COL_W
+        nodes.append(_Node(f"{PREFIX}step-{cap.id}", "text", x, 0, CHAIN_CARD_W, cmd_h[cap.id],
+                           text=cmd_text[cap.id]))
+
+        unparsed = cap.id not in touched
+        lines, danger = _found_lines(cap, new_by_cap.get(cap.id, []), node_props,
+                                     identities, host_name, unparsed)
+        confirmed = len(touched.get(cap.id, set())) - len(new_by_cap.get(cap.id, []))
+        if confirmed > 0:
+            lines.append(f"_confirmed {confirmed} known fact(s)_")
+        found_text = "\n".join(lines)
+        fh = _height(found_text, min_h=70, width=CHAIN_CARD_W)
+        nodes.append(_Node(f"{PREFIX}found-{cap.id}", "text", x, found_y, CHAIN_CARD_W, fh,
+                           text=found_text, color=RED if danger else None))
+        edges.append({"id": f"{PREFIX}cf-found-{cap.id}", "fromNode": f"{PREFIX}step-{cap.id}",
+                      "fromSide": "bottom", "toNode": f"{PREFIX}found-{cap.id}", "toSide": "top",
+                      "toEnd": "arrow", "label": "found"})
+
+    # sequence arrows between consecutive steps
+    for a, b in zip(captures, captures[1:]):
+        edges.append({"id": f"{PREFIX}seq-{a.id}-{b.id}", "fromNode": f"{PREFIX}step-{a.id}",
+                      "fromSide": "right", "toNode": f"{PREFIX}step-{b.id}", "toSide": "left",
+                      "toEnd": "arrow", "color": GREEN})
+
+    # "used" arrows: a command built on an earlier step's result
+    for cap in captures:
+        if cap.kind != "run":
+            continue
+        matched: dict[int, set[str]] = {}
+        for token in cap.argv or []:
+            for cand in _candidates(token):
+                src = first_value.get(cand)
+                if src is not None and order[src] < order[cap.id]:
+                    matched.setdefault(src, set()).add(cand)
+        for src, values in sorted(matched.items()):
+            shown = ", ".join(sorted(values)[:2]) + ("…" if len(values) > 2 else "")
+            edges.append({"id": f"{PREFIX}used-{src}-{cap.id}", "fromNode": f"{PREFIX}found-{src}",
+                          "fromSide": "right", "toNode": f"{PREFIX}step-{cap.id}", "toSide": "left",
+                          "toEnd": "arrow", "color": CYAN, "label": f"used {shown}"})
+
+    return {"nodes": [n.to_json() for n in nodes], "edges": edges}
+
+
+def _literal_values(data: dict[str, Any]) -> list[str]:
+    """Values from an observation that a later command might name on its own line."""
+    out: list[str] = []
+    if data.get("ip"):
+        out.append(str(data["ip"]))
+    for h in data.get("hostnames") or []:
+        out.append(str(h))
+    if data.get("username"):
+        out.append(str(data["username"]))
+    return out
+
+
+def _found_lines(cap, new_keys, node_props, identities, host_name, unparsed) -> tuple[list[str], bool]:
+    hosts = sorted((k[1] for k in new_keys if k[0] == "host"), key=_ip_key)
+    services = sorted((k[1] for k in new_keys if k[0] == "service"),
+                      key=lambda key: (node_props[("service", key)]["proto"],
+                                       node_props[("service", key)]["port"]))
+    domains = sorted(k[1] for k in new_keys if k[0] == "domain")
+    accesses = [k[1] for k in new_keys if k[0] == "access"]
+    danger = False
+    lines = [f"**#{cap.id} found**"]
+    for ip in hosts:
+        p = node_props[("host", ip)]
+        tag = "" if p.get("confidence") != "mentioned" else " _(mentioned only)_"
+        name = host_name(ip)
+        lines.append(f"+ host `{ip}`" + (f" · {name}" if name != ip else "") + tag)
+    for key in services:
+        p = node_props[("service", key)]
+        flags = weak_flags(p)
+        danger = danger or bool(flags)
+        line = f"+ {p['port']}/{p['proto']} {p.get('name') or '?'} on `{p['ip']}`"
+        lines.append(line + (f" — ⚠ {flags[0]}" if flags else ""))
+    for d in domains:
+        lines.append(f"+ domain `{d}`")
+    for akey in accesses:
+        p = node_props[("access", akey)]
+        if p["level"] in ("admin", "system"):
+            danger = True
+        lines.append(f"+ **{p['level']}** access: {_ident_label(identities.get(p['identity']), p['identity'])} "
+                     f"on `{p['ip']}`")
+    if len(lines) == 1:  # nothing new this step
+        lines.append(f"_{unparsed_note(cap)}_" if unparsed else "_no new facts (see confirmations)_")
+    return lines, danger
+
+
 _LEVEL_RANK = {"user": 1, "admin": 2, "system": 3}
 
 
@@ -369,6 +586,42 @@ def _redact_cmd(cmd: str) -> str:
         if part in _SECRET_FLAGS:
             hide_next = True
     return " ".join(out)
+
+
+# Output flags ChainForge's capture hooks add (e.g. nmap -oX into the workspace).
+# They are an implementation detail, so the map and report show the typed command.
+_ADDED_OUTPUT_FLAGS = {"-oX", "-oA", "-oJ", "-oN", "-oG"}
+_WORKSPACE_MARK = ".chainforge/artifacts"
+
+
+def _strip_added_output(cmd: str) -> str:
+    parts = cmd.split(" ")
+    out: list[str] = []
+    skip_next = False
+    for i, part in enumerate(parts):
+        if skip_next:
+            skip_next = False
+            continue
+        if part in _ADDED_OUTPUT_FLAGS and i + 1 < len(parts) and _WORKSPACE_MARK in parts[i + 1]:
+            skip_next = True
+            continue
+        out.append(part)
+    return " ".join(out)
+
+
+def _display_cmd(cmd: str) -> str:
+    """What to show for a captured command: hook-added output flags removed, secrets masked."""
+    return _redact_cmd(_strip_added_output(cmd))
+
+
+def unparsed_note(cap) -> str:
+    """Why a captured command produced nothing on the map, in plain words."""
+    code = cap.exit_code
+    if code == 127:
+        return "command not found — is the tool installed and on your PATH?"
+    if code not in (0, None):
+        return f"command exited with code {code}; no output to map"
+    return "output kept as evidence; no parser for this tool yet"
 
 
 def _parent(node_id: str) -> str | None:
@@ -463,19 +716,19 @@ def merge_with_existing(
     return {"nodes": groups + rest, "edges": new["edges"] + hand_edges}, new_state
 
 
-def write(store: Store, path: Path) -> dict[str, int]:
+def write(store: Store, path: Path, view: str = "assets") -> dict[str, int]:
     old = None
     if path.is_file():
         try:
             old = json.loads(path.read_text(encoding="utf-8"))
         except (json.JSONDecodeError, UnicodeDecodeError):
             old = None  # unreadable: overwrite rather than fail the capture
-    state_key = f"canvas_state:{path.resolve()}"
+    state_key = f"canvas_state:{view}:{path.resolve()}"
     try:
         state = json.loads(store.meta(state_key) or "{}")
     except json.JSONDecodeError:
         state = {}
-    doc, state = merge_with_existing(build(store), old, state)
+    doc, state = merge_with_existing(build(store, view), old, state)
     store.set_meta(state_key, json.dumps(state, sort_keys=True))
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".cf-", suffix=".canvas")
