@@ -402,9 +402,9 @@ def test_very_long_output_goes_to_a_linked_note(ws, tmp_path, monkeypatch):
     out = tmp_path / "lab.canvas"
     canvas.write(ws.store, out)
     card = _ids(json.loads(out.read_text()))["cf-step-1"]
-    assert "[[lab output/step-1|Show full output (501 lines) →]]" in card["text"]
+    assert "[[lab step-1|Show full output (501 lines) →]]" in card["text"]   # no folder: resolves anywhere
     assert len(card["text"]) < 2000                         # the canvas stays light
-    note = (tmp_path / "lab output" / "step-1.md").read_text()
+    note = (tmp_path / "lab output" / "lab step-1.md").read_text()
     assert "/path500 [Status: 200]" in note and "Hunter-99" not in note
     # without a file (build only) it is cut inside the folded box instead
     text = _ids(_doc(ws))["cf-step-1"]["text"]

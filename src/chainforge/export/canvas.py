@@ -355,10 +355,13 @@ def _build(store: Store, out_folder: str | None) -> tuple[dict[str, Any], dict[s
         if len(lines) <= FULL_LINES:
             return _folded(label, lines)
         if out_folder:
-            name = f"{out_folder}/step-{step_no}"
-            notes[name + ".md"] = (f"# Step {step_no} · `{cmd}`\n\nSecrets are masked. The raw output is "
-                                   f"kept in the engagement's `.chainforge` folder.\n\n```\n"
-                                   + "\n".join(lines) + "\n```\n")
+            # Obsidian resolves a link with a folder in it from the vault root, which the
+            # session folder usually is not. A vault-unique note name resolves from anywhere.
+            stem = out_folder.removesuffix(" output")
+            name = f"{stem} step-{step_no}"
+            notes[f"{out_folder}/{name}.md"] = (
+                f"# Step {step_no} · `{cmd}`\n\nSecrets are masked. The raw output is kept in the "
+                f"session's `.chainforge` folder.\n\n```\n" + "\n".join(lines) + "\n```\n")
             return f"[[{name}|{label} →]]"
         return _folded(label, lines[:FULL_LINES] + [f"… {len(lines) - FULL_LINES} more line(s) in the evidence"])
 
