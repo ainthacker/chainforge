@@ -366,7 +366,7 @@ def test_step_kinds_and_colours(ws, fake_tools):
     assert "#recon" in nodes["cf-step-1"]["text"] and nodes["cf-step-1"]["color"] == canvas.CYAN
     assert "#access" in nodes["cf-step-2"]["text"] and nodes["cf-step-2"]["color"] == canvas.RED
     assert "#creds" in nodes["cf-step-3"]["text"] and nodes["cf-step-3"]["color"] == canvas.ORANGE
-    assert "` ✓ #" in nodes["cf-step-1"]["text"]
+    assert nodes["cf-step-1"]["text"].startswith("### `nmap -sV 10.10.10.0/24`\nStep 1 · ✓ · #recon")
 
 
 def test_route_to_access_is_red(ws, fake_tools):
@@ -387,7 +387,7 @@ def test_failed_command_shows_a_cross(ws, tmp_path, monkeypatch):
     monkeypatch.setenv("PATH", f"{bindir}:/usr/bin:/bin")
     main(["run", "--", "boom"])
     text = _ids(_doc(ws))["cf-step-1"]["text"]
-    assert "` ✗ 3 #tool" in text and "bad" in text
+    assert text.startswith("### `boom`\nStep 1 · ✗ 3 · #tool") and "bad" in text
 
 
 def test_very_long_output_goes_to_a_linked_note(ws, tmp_path, monkeypatch):

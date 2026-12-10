@@ -73,7 +73,8 @@ def _height(text: str, min_h: int = 80, width: int = CARD_W) -> int:
     base = max(20, int((width - 30) / 8.5))
     rows = 0.0
     for line in text.splitlines() or [""]:
-        cpl, tall = (0.55, 1.9) if line.startswith("# ") else (0.7, 1.5) if line.startswith("## ") else (1.0, 1.0)
+        cpl, tall = ((0.55, 1.9) if line.startswith("# ") else (0.7, 1.5) if line.startswith("## ")
+                     else (0.75, 1.4) if line.startswith("### ") else (1.0, 1.0))
         rows += max(1, -(-len(line) // max(8, int(base * cpl)))) * tall
     return max(min_h, int(rows * LINE_H + 40))
 
@@ -406,8 +407,11 @@ def _build(store: Store, out_folder: str | None) -> tuple[dict[str, Any], dict[s
         new = new_by_cap.get(cap.id, [])
         kind = _step_kind(cap, new)
         kind_of[cap.id] = kind
-        mark = "" if cap.kind != "run" else " ✓" if cap.exit_code == 0 else f" ✗ {cap.exit_code}"
-        head = f"**Step {i + 1}** · `{cmd}`{mark} #{kind}"
+        mark = "" if cap.kind != "run" else "✓" if cap.exit_code == 0 else f"✗ {cap.exit_code}"
+        if kind == "local":   # noise: one quiet line
+            head = f"**Step {i + 1}** · `{cmd}` {mark} #{kind}".replace("  ", " ")
+        else:                 # the command is the headline; step, status and tag below it
+            head = f"### `{cmd}`\n" + " · ".join(x for x in (f"Step {i + 1}", mark, f"#{kind}") if x)
         width = CARD_W
         if cap.id not in touched:   # no facts: show what the command printed
             full = [] if cap.exit_code == 127 else full_output(cap)
