@@ -29,7 +29,7 @@ That's it: `cf --version` should print the version. The repository is private, s
 your GitHub account needs access to it.
 
 **Update** to the latest version: `pipx reinstall chainforge`.
-**Remove:** `pipx uninstall chainforge` (your engagement folders are not touched).
+**Remove:** `pipx uninstall chainforge` (your sessions are not touched).
 
 <details>
 <summary>Working on ChainForge's own code?</summary>
@@ -47,29 +47,50 @@ pipx install -e .
 ## Use
 
 ```bash
-mkdir acme && cd acme
-cf nmap -sV 10.10.10.0/24                     # first command starts the engagement "acme"
+cf nmap -sV 10.10.10.0/24                     # first command starts a session
 cf nxc smb 10.10.10.0/24 -u jdoe -p '...'     # proven logins show up as access
 cf import scan-from-elsewhere.xml             # output you produced without cf
 cf report                                     # Markdown report
 ```
 
-That's all of it. `cf <tool> …` runs the tool exactly as typed: you see its output
-live and get its exit code. The map `acme.canvas` is redrawn after every command.
+`cf <tool> …` runs the tool exactly as typed: you see its output live and get its
+exit code. The map is redrawn after every command.
 
-- **One engagement = one folder.** Start each engagement in its own folder, side by
-  side, not inside another engagement's folder (cf looks upward through parent
-  folders, like git, and would add to that one instead).
-- To have maps and reports land in your Obsidian vault, add this line once to your
-  shell profile (`~/.zshrc` or `~/.bashrc`):
+### Sessions
 
-  ```bash
-  export CHAINFORGE_MAP_DIR=~/Documents/vault/pentest
-  ```
+Run `cf` from **any terminal, in any directory**: everything goes into the same
+**current session** and the same map. Nothing is written where you are standing.
 
-- To attach your own note to a step, use the long form:
-  `cf run --note "found via spray" -- nxc smb …`. The long form is also how to run a
-  tool that happens to be called `import`, `report` or `run`.
+```bash
+cf new                 # start a new session      -> ~/chainforge/2026-12-10_22-55/
+cf new forest          # ... with a label         -> ~/chainforge/2026-12-10_23-10_forest/
+cf sessions            # list them (* = current)
+cf use 1               # switch every terminal back to session 1 (or: cf use forest)
+```
+
+If there is no session yet, your first `cf <tool>` starts one. Each session folder
+holds everything for that session:
+
+```
+~/chainforge/
+  2026-12-10_23-10_forest/
+    2026-12-10_23-10_forest.canvas       the attack map (open it in Obsidian)
+    2026-12-10_23-10_forest-report.md    after `cf report`
+    2026-12-10_23-10_forest output/      notes with very long tool outputs
+    .chainforge/                         the evidence: database and raw outputs
+```
+
+**Keep sessions in your Obsidian vault:** set the sessions folder once in your
+shell profile (`~/.zshrc` or `~/.bashrc`), and every map and report is in the vault
+(Obsidian does not show the hidden `.chainforge/` evidence folders):
+
+```bash
+export CHAINFORGE_HOME=~/Documents/vault/pentest
+```
+
+To attach your own note to a step, use the long form:
+`cf run --note "found via spray" -- nxc smb …`. The long form also runs a tool that
+happens to be called `import`, `report`, `new`, `sessions`, `use` or `run`.
 
 ## The map
 
@@ -138,8 +159,8 @@ code: copy `src/chainforge/mappings/TEMPLATE.toml.example` to
 cf <tool> -> output kept read-only (.chainforge/, SHA-256) -> parsers -> facts -> graph -> map + report
 ```
 
-Engagement data stays on your machine in the hidden `.chainforge/` folder. Do not
-commit it.
+Session data stays on your machine: the sessions folder is private to your user
+account. Do not commit or share the `.chainforge/` folders.
 
 ## Tests
 

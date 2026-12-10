@@ -1,6 +1,7 @@
 """The attack map: one chain view with a summary card, redrawn after every capture."""
 
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -9,7 +10,7 @@ from chainforge.cli import main
 from chainforge.export import canvas
 from chainforge.parsers import parse_pending
 from chainforge.resolver import rebuild
-from chainforge.workspace import Workspace
+from chainforge.workspace import set_current, Workspace
 
 FIX = Path(__file__).parent / "fixtures"
 NXC = FIX / "netexec_smb.txt"
@@ -20,6 +21,7 @@ SECRET = "Placeholder-Pass-1"
 def ws(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     w = Workspace.init(tmp_path, "lab")
+    set_current(tmp_path)
     yield w
     w.close()
 
@@ -276,42 +278,63 @@ def test_corrupt_existing_file_is_replaced(ws, tmp_path):
     assert json.loads(out.read_text()) == {"nodes": [], "edges": []}
 
 
-# -- CLI: zero setup ------------------------------------------------------------------
+# -- CLI: sessions -------------------------------------------------------------------
 
-def test_first_run_starts_the_engagement_and_draws_the_map(tmp_path, monkeypatch, capsys, fake_tools):
-    eng = tmp_path / "acme"
-    eng.mkdir()
-    monkeypatch.chdir(eng)
-    assert main(["run", "--", "nmap", "-sV", "10.10.10.0/24"]) == 0
-    err = capsys.readouterr().err
-    assert "new engagement 'acme'" in err
-    m = eng / "acme.canvas"
-    assert f"map: {m}" in err
-    assert (eng / ".chainforge").is_dir()
-    main(["run", "--", "nxc", "smb", "10.10.10.0/24", "-u", "jdoe", "-p", SECRET])
-    nodes = _ids(json.loads(m.read_text()))
-    assert {"cf-summary", "cf-step-1", "cf-step-2"} <= set(nodes)
-    assert "new engagement" not in capsys.readouterr().err                # only on first use
+def _session_cli(tmp_path, monkeypatch):
+    home = tmp_path / "cfhome"
+    monkeypatch.setenv("CHAINFORGE_HOME", str(home))
+    return home
 
 
-def test_map_dir_setting_puts_map_and_report_in_the_vault(tmp_path, monkeypatch):
-    vault = tmp_path / "vault" / "pentest"
-    monkeypatch.setenv("CHAINFORGE_MAP_DIR", str(vault))
-    eng = tmp_path / "lab"
-    eng.mkdir()
-    monkeypatch.chdir(eng)
-    assert main(["import", str(FIX / "nmap_basic.xml")]) == 0
-    assert main(["report"]) == 0
-    assert (vault / "lab.canvas").is_file() and (vault / "lab-report.md").is_file()
-    assert not (eng / "lab.canvas").exists()
-
-
-def test_refuses_to_start_an_engagement_in_home(tmp_path, monkeypatch, capsys):
-    monkeypatch.setenv("HOME", str(tmp_path))
+def test_first_command_starts_a_time_named_session(tmp_path, monkeypatch, capsys, fake_tools):
+    home = _session_cli(tmp_path, monkeypatch)
     monkeypatch.chdir(tmp_path)
-    assert main(["run", "--", "true"]) == 1
-    assert "inside a folder for this engagement" in capsys.readouterr().err
-    assert not (tmp_path / ".chainforge").exists()
+    assert main(["nmap", "-sV", "10.10.10.0/24"]) == 0
+    err = capsys.readouterr().err
+    (folder,) = [p for p in home.iterdir() if p.is_dir()]
+    assert re.fullmatch(r"\d{4}-\d{2}-\d{2}_\d{2}-\d{2}", folder.name)
+    assert f"new session {folder.name}" in err and f"map: {folder / folder.name}.canvas" in err
+    assert oct(home.stat().st_mode)[-3:] == "700"
+    # a second terminal, somewhere else entirely, adds to the same map
+    other = tmp_path / "Downloads"
+    other.mkdir()
+    monkeypatch.chdir(other)
+    main(["nxc", "smb", "10.10.10.0/24", "-u", "jdoe", "-p", SECRET])
+    assert "new session" not in capsys.readouterr().err
+    nodes = _ids(json.loads((folder / f"{folder.name}.canvas").read_text()))
+    assert {"cf-summary", "cf-step-1", "cf-step-2"} <= set(nodes)
+    assert not (other / ".chainforge").exists() and not list(other.iterdir())
+
+
+def test_new_sessions_use_and_report(tmp_path, monkeypatch, capsys):
+    home = _session_cli(tmp_path, monkeypatch)
+    assert main(["new", "forest"]) == 0
+    first = [p for p in home.iterdir() if p.is_dir()][0]
+    assert first.name.endswith("_forest")
+    assert main(["import", str(FIX / "nmap_basic.xml")]) == 0
+    assert main(["new", "forest"]) == 0                     # same minute: gets a -2 suffix
+    second = sorted(p for p in home.iterdir() if p.is_dir())[1]
+    assert second.name == first.name + "-2"
+    capsys.readouterr()
+    assert main(["sessions"]) == 0
+    out = capsys.readouterr().out
+    assert f"   1  {first.name}" in out and "1 step" in out and f"*  2  {second.name}" in out
+    assert main(["use", "1"]) == 0
+    assert main(["report"]) == 0
+    assert (first / f"{first.name}-report.md").is_file()
+    assert main(["use", "nope"]) == 1
+    assert main(["use", "forest"]) == 1                     # matches both: be specific
+    assert main(["use", second.name]) == 0
+
+
+def test_new_session_names_are_safe():
+    from datetime import datetime
+    from chainforge.workspace import new_session
+    ws = new_session("HTB / Forest box!", now=datetime(2026, 12, 10, 22, 55))
+    try:
+        assert ws.folder.name == "2026-12-10_22-55_HTB-Forest-box"
+    finally:
+        ws.close()
 
 
 def test_scan_with_no_live_hosts_shows_nmaps_own_words(ws, tmp_path, monkeypatch):

@@ -8,7 +8,7 @@ from chainforge.export import canvas
 from chainforge.model import AccessGained, DomainInfo, HostSeen, IdentityFound, ServiceSeen
 from chainforge.parsers import netexec, parse_pending, pick_parser
 from chainforge.resolver import rebuild
-from chainforge.workspace import Workspace
+from chainforge.workspace import set_current, Workspace
 
 FIX = Path(__file__).parent / "fixtures"
 NXC = FIX / "netexec_smb.txt"
@@ -19,6 +19,7 @@ SECRET = "Placeholder-Pass-1"
 def ws(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     w = Workspace.init(tmp_path, "lab")
+    set_current(tmp_path)
     yield w
     w.close()
 

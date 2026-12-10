@@ -7,7 +7,7 @@ from chainforge.cli import main
 from chainforge.model import HostSeen, ServiceSeen
 from chainforge.parsers import ParseError, nmap_xml, parse_pending
 from chainforge.resolver import rebuild
-from chainforge.workspace import Workspace
+from chainforge.workspace import set_current, Workspace
 
 FIX = Path(__file__).parent / "fixtures"
 
@@ -16,6 +16,7 @@ FIX = Path(__file__).parent / "fixtures"
 def ws(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     w = Workspace.init(tmp_path, "lab")
+    set_current(tmp_path)
     yield w
     w.close()
 
@@ -151,7 +152,9 @@ def test_reparse_and_rebuild_are_idempotent(ws):
 def test_cli_import_autoparses_and_lists(tmp_path, monkeypatch, capsys):
     monkeypatch.chdir(tmp_path)
     assert main(["import", str(FIX / "nmap_basic.xml")]) == 0
-    m = json.loads((tmp_path / f"{tmp_path.name}.canvas").read_text())
+    from chainforge.workspace import current_session
+    folder = current_session()
+    m = json.loads((folder / f"{folder.name}.canvas").read_text())
     step = {n["id"]: n for n in m["nodes"]}["cf-step-1"]["text"]
     assert "`10.10.10.5` dc01.lab.local · 53 domain" in step
     assert "SMB signing not required" in step

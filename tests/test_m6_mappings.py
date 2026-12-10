@@ -6,7 +6,7 @@ import pytest
 from chainforge.model import ServiceSeen
 from chainforge.parsers import mapping, parse_pending, pick_parser, registry
 from chainforge.resolver import rebuild
-from chainforge.workspace import Workspace
+from chainforge.workspace import set_current, Workspace
 
 FIX = Path(__file__).parent / "fixtures"
 
@@ -48,6 +48,7 @@ name = "Service"
 def ws(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     w = Workspace.init(tmp_path, "lab")
+    set_current(tmp_path)
     yield w
     w.close()
 

@@ -7,13 +7,14 @@ import pytest
 from chainforge.capture import run
 from chainforge.capture.hooks import prepare, tool_name
 from chainforge.cli import main
-from chainforge.workspace import DIRNAME, Workspace, WorkspaceError, sha256_file
+from chainforge.workspace import set_current, DIRNAME, Workspace, WorkspaceError, sha256_file
 
 
 @pytest.fixture
 def ws(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     w = Workspace.init(tmp_path, "acme-internal")
+    set_current(tmp_path)
     yield w
     w.close()
 
@@ -30,17 +31,17 @@ def test_init_refuses_existing(ws, tmp_path):
         Workspace.init(tmp_path, "again")
 
 
-def test_find_walks_up(ws, tmp_path):
-    sub = tmp_path / "a" / "b"
-    sub.mkdir(parents=True)
-    found = Workspace.find(sub)
+def test_find_uses_the_current_session_from_any_directory(ws, tmp_path, monkeypatch):
+    elsewhere = tmp_path.parent
+    monkeypatch.chdir(elsewhere)
+    found = Workspace.find()
     assert found.root.resolve() == (tmp_path / DIRNAME).resolve()
     found.close()
 
 
-def test_find_fails_outside(tmp_path, monkeypatch):
+def test_find_fails_without_a_session():
     with pytest.raises(WorkspaceError):
-        Workspace.find(tmp_path)
+        Workspace.find()
 
 
 def test_run_captures_stdout_stderr_and_exit(ws, capfd):
@@ -100,18 +101,18 @@ def test_import_copies_and_sniffs(ws, tmp_path):
 
 def test_cli_end_to_end(tmp_path, monkeypatch, capsys):
     monkeypatch.chdir(tmp_path)
-    assert main(["run", "--", sys.executable, "-c", "print('x')"]) == 0   # starts the engagement
+    assert main(["run", "--", sys.executable, "-c", "print('x')"]) == 0   # starts a session
     f = tmp_path / "notes.txt"
     f.write_text("free text")
     assert main(["import", str(f)]) == 0
-    ws = Workspace.find(tmp_path)
+    ws = Workspace.find()
     try:
         c = ws.store.counts()
-        assert ws.engagement == tmp_path.name
         assert c["captures"] == 2 and c["artifacts"] == 3
+        assert (ws.folder / f"{ws.engagement}.canvas").is_file()
     finally:
         ws.close()
-    assert (tmp_path / f"{tmp_path.name}.canvas").is_file()
+    assert not (tmp_path / ".chainforge").exists()        # nothing written where you stand
 
 
 def test_cli_without_workspace(tmp_path, monkeypatch):
@@ -130,7 +131,7 @@ def test_short_form_runs_the_tool(tmp_path, monkeypatch, capfd):
     monkeypatch.chdir(tmp_path)
     assert main([sys.executable, "-c", "print('hello'); raise SystemExit(3)"]) == 3   # exit code passes through
     assert "hello" in capfd.readouterr().out
-    ws = Workspace.find(tmp_path)
+    ws = Workspace.find()
     try:
         assert ws.store.captures()[0].argv[0] == sys.executable
     finally:

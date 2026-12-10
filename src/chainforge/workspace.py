@@ -1,23 +1,32 @@
-"""Engagement workspace: a `.chainforge/` directory, found like `.git/`.
+"""Sessions: every terminal writes to the same current session, wherever you are.
 
 Layout::
 
-    .chainforge/
-        engagement.db       SQLite (derived state + capture log)
-        artifacts/<capture_id>/...   raw, immutable captured files
+    ~/chainforge/                       (or $CHAINFORGE_HOME)
+        .current                        path of the current session
+        2026-12-10_22-55/               one folder per session, named when created
+            2026-12-10_22-55.canvas     the attack map
+            2026-12-10_22-55-report.md
+            .chainforge/
+                engagement.db           SQLite (derived state + capture log)
+                artifacts/<capture_id>/ raw, immutable captured files
 """
 
 from __future__ import annotations
 
 import hashlib
 import os
+import re
 import shutil
+from datetime import datetime
 from pathlib import Path
 
 from .store import Store
 
 DIRNAME = ".chainforge"
 DB_NAME = "engagement.db"
+HOME_ENV = "CHAINFORGE_HOME"
+CURRENT = ".current"
 
 
 class WorkspaceError(Exception):
@@ -43,14 +52,20 @@ class Workspace:
         return ws
 
     @classmethod
-    def find(cls, start: Path | None = None) -> "Workspace":
-        """The workspace in this folder or the nearest parent folder."""
-        here = (start or Path.cwd()).resolve()
-        for candidate in (here, *here.parents):
-            root = candidate / DIRNAME
-            if (root / DB_NAME).is_file():
-                return cls._open(root)
-        raise WorkspaceError("no engagement here yet: capture something first with `cf <tool> ...`")
+    def find(cls) -> "Workspace":
+        """The current session, the same for every terminal and directory."""
+        folder = current_session()
+        if folder is None:
+            raise WorkspaceError("no session yet: run a tool with `cf <tool> ...` or start one with `cf new`")
+        return cls.open(folder)
+
+    @classmethod
+    def open(cls, folder: Path) -> "Workspace":
+        """The session stored in ``folder``."""
+        root = Path(folder) / DIRNAME
+        if not (root / DB_NAME).is_file():
+            raise WorkspaceError(f"no session in {folder}")
+        return cls._open(root)
 
     @classmethod
     def _open(cls, root: Path) -> "Workspace":
@@ -61,6 +76,11 @@ class Workspace:
     @property
     def engagement(self) -> str:
         return self.store.meta("engagement") or "?"
+
+    @property
+    def folder(self) -> Path:
+        """The session folder: map, report and evidence live here."""
+        return self.root.parent
 
     def close(self) -> None:
         self.store.close()
@@ -129,3 +149,65 @@ def _make_read_only(path: Path) -> None:
         os.chmod(path, 0o400)
     except OSError:
         pass
+
+
+# -- sessions ----------------------------------------------------------------
+
+def sessions_home() -> Path:
+    return Path(os.environ.get(HOME_ENV) or "~/chainforge").expanduser()
+
+
+def _home(create: bool = False) -> Path:
+    home = sessions_home()
+    if create and not home.is_dir():
+        home.mkdir(parents=True)
+        os.chmod(home, 0o700)   # client data: private to the operator
+    return home
+
+
+def is_session(folder: Path) -> bool:
+    return (folder / DIRNAME / DB_NAME).is_file()
+
+
+def list_sessions() -> list[Path]:
+    """Session folders in the sessions home, oldest first (names start with the time)."""
+    home = sessions_home()
+    if not home.is_dir():
+        return []
+    return sorted(p for p in home.iterdir() if p.is_dir() and is_session(p))
+
+
+def current_session() -> Path | None:
+    marker = sessions_home() / CURRENT
+    try:
+        folder = Path(marker.read_text(encoding="utf-8").strip())
+    except OSError:
+        return None
+    return folder if is_session(folder) else None
+
+
+def set_current(folder: Path) -> None:
+    marker = _home(create=True) / CURRENT
+    tmp = marker.with_name(CURRENT + ".tmp")
+    tmp.write_text(str(Path(folder).resolve()) + "\n", encoding="utf-8")
+    os.replace(tmp, marker)   # atomic: other terminals never read half a path
+
+
+def _slug(label: str) -> str:
+    return re.sub(r"[^A-Za-z0-9._-]+", "-", label).strip("-.")[:40]
+
+
+def new_session(label: str | None = None, now: datetime | None = None) -> Workspace:
+    """Create a session folder named after the time (plus an optional label) and make it current."""
+    home = _home(create=True)
+    name = (now or datetime.now()).strftime("%Y-%m-%d_%H-%M")
+    if label and _slug(label):
+        name += "_" + _slug(label)
+    folder, n = home / name, 2
+    while folder.exists():
+        folder, n = home / f"{name}-{n}", n + 1
+    folder.mkdir()
+    ws = Workspace.init(folder, folder.name)
+    set_current(folder)
+    return ws
+

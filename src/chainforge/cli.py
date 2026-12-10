@@ -5,26 +5,27 @@ All a pentester needs:
     cf <tool> [args]          run a tool, keep its output, update the attack map
     cf import <file>...       add output produced elsewhere, update the map
     cf report                 write the Markdown report
+    cf new [label]            start a new session (folder named after the time)
+    cf sessions               list sessions;  cf use <n|name>  switches
+
+Every terminal writes to the same current session, whatever directory it is in.
+The first `cf <tool>` starts a session if there is none. Sessions live in
+~/chainforge/ (or $CHAINFORGE_HOME); each holds its map, report and evidence.
 
 `cf <tool>` is short for `cf run -- <tool>` (the long form still works, and is
-needed only for a tool literally named "import", "report" or "run"). The first
-capture in a folder starts the engagement there; the map (`<engagement>.canvas`)
-is rewritten after every capture.
+needed only for `--note` or a tool literally named like a cf command).
 """
 
 from __future__ import annotations
 
 import argparse
-import os
+import contextlib
 import sys
 from pathlib import Path
 
 from . import __version__
-from .workspace import Workspace, WorkspaceError
-
-# Optional: where maps and reports go (e.g. a folder inside your Obsidian vault).
-# Without it they are written into the engagement folder.
-OUT_ENV = "CHAINFORGE_MAP_DIR"
+from .workspace import (Workspace, WorkspaceError, current_session, list_sessions, new_session,
+                        sessions_home, set_current)
 
 
 def _err(msg: str) -> None:
@@ -32,26 +33,30 @@ def _err(msg: str) -> None:
 
 
 def _open_or_start() -> Workspace:
-    """The engagement for this folder; started here on first use."""
+    """The current session; a new one if there is none yet."""
     try:
         return Workspace.find()
     except WorkspaceError:
         pass
-    here = Path.cwd().resolve()
-    if here in (Path.home().resolve(), Path(here.anchor)):
-        raise WorkspaceError(
-            "run cf inside a folder for this engagement, e.g.  mkdir acme && cd acme"
-        )
-    ws = Workspace.init(here, here.name)
-    _err(f"new engagement '{here.name}' in {here}")
+    ws = new_session()
+    _err(f"new session {ws.engagement}  ({ws.folder})")
     return ws
 
 
-def _out_dir(ws: Workspace) -> Path:
-    custom = os.environ.get(OUT_ENV)
-    d = Path(custom).expanduser() if custom else ws.root.parent
-    d.mkdir(parents=True, exist_ok=True)
-    return d.resolve()
+@contextlib.contextmanager
+def _locked(ws: Workspace):
+    """One terminal at a time rebuilds the map (others wait a moment)."""
+    try:
+        import fcntl
+    except ImportError:      # not POSIX: no locking
+        yield
+        return
+    with open(ws.root / "lock", "a") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(f, fcntl.LOCK_UN)
 
 
 def _update(ws: Workspace) -> None:
@@ -62,16 +67,17 @@ def _update(ws: Workspace) -> None:
 
     for e in registry(ws)[1]:
         _err(f"mapping skipped: {e}")
-    for r in parse_pending(ws):
-        if r.error:
-            _err(f"could not read artifact {r.artifact_id} ({r.parser}): {r.error}")
-    rebuild(ws.store)
-    path = _out_dir(ws) / f"{ws.engagement}.canvas"
-    try:
-        canvas.write(ws.store, path)
-    except OSError as e:
-        _err(f"could not write the map {path}: {e}")
-        return
+    path = ws.folder / f"{ws.engagement}.canvas"
+    with _locked(ws):
+        for r in parse_pending(ws):
+            if r.error:
+                _err(f"could not read artifact {r.artifact_id} ({r.parser}): {r.error}")
+        rebuild(ws.store)
+        try:
+            canvas.write(ws.store, path)
+        except OSError as e:
+            _err(f"could not write the map {path}: {e}")
+            return
     _err(f"map: {path}")
 
 
@@ -110,7 +116,7 @@ def cmd_report(args: argparse.Namespace) -> int:
 
     ws = Workspace.find()
     try:
-        path = _out_dir(ws) / f"{ws.engagement}-report.md"
+        path = ws.folder / f"{ws.engagement}-report.md"
         report.write(ws.store, path)
         print(f"Wrote {path}")
     finally:
@@ -118,10 +124,67 @@ def cmd_report(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_new(args: argparse.Namespace) -> int:
+    ws = new_session(args.label)
+    try:
+        print(f"New session {ws.engagement}: every terminal now writes here.")
+        print(f"Map: {ws.folder / (ws.engagement + '.canvas')}")
+    finally:
+        ws.close()
+    return 0
+
+
+def _step_count(folder: Path) -> int:
+    try:
+        ws = Workspace.open(folder)
+    except WorkspaceError:
+        return 0
+    try:
+        return len(ws.store.captures())
+    finally:
+        ws.close()
+
+
+def cmd_sessions(args: argparse.Namespace) -> int:
+    found, current = list_sessions(), current_session()
+    if not found:
+        print(f"No sessions yet in {sessions_home()}. `cf <tool>` or `cf new` starts one.")
+        return 0
+    for i, folder in enumerate(found, 1):
+        mark = "*" if current and folder.resolve() == current.resolve() else " "
+        n = _step_count(folder)
+        print(f"{mark} {i:>2}  {folder.name:<34} {n:>3} step{'' if n == 1 else 's'}")
+    if current and all(current.resolve() != f.resolve() for f in found):
+        print(f"* current: {current}")
+    print(f"\nIn {sessions_home()}. Switch with `cf use <number or name>`.")
+    return 0
+
+
+def cmd_use(args: argparse.Namespace) -> int:
+    found = list_sessions()
+    want = args.session
+    if want.isdigit() and 1 <= int(want) <= len(found):
+        match = [found[int(want) - 1]]
+    else:
+        exact = [f for f in found if f.name == want]
+        match = exact or [f for f in found if want.lower() in f.name.lower()]
+        if not match and Path(want).expanduser().is_dir():
+            match = [Path(want).expanduser()]
+    if len(match) != 1:
+        _err(f"{'several sessions match' if match else 'no session matches'} '{want}'; see `cf sessions`")
+        return 1
+    ws = Workspace.open(match[0])
+    ws.close()
+    set_current(match[0])
+    print(f"Now using {match[0].name}: every terminal writes here.")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="cf", description="ChainForge: see your attack chain and findings.",
-        usage="cf <tool> [args...]  |  cf import FILE...  |  cf report",
+        usage="cf <tool> [args...]  |  cf import FILE...  |  cf report  |  cf new [label]  |  "
+              "cf sessions  |  cf use <n|name>",
         epilog="Example: cf nmap -sV 10.10.10.0/24")
     p.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -138,10 +201,21 @@ def build_parser() -> argparse.ArgumentParser:
 
     s = sub.add_parser("report", help="write the Markdown report")
     s.set_defaults(func=cmd_report)
+
+    s = sub.add_parser("new", help="start a new session (folder named after the time)")
+    s.add_argument("label", nargs="?", help="optional name added after the time, e.g. forest")
+    s.set_defaults(func=cmd_new)
+
+    s = sub.add_parser("sessions", help="list sessions (* = current)")
+    s.set_defaults(func=cmd_sessions)
+
+    s = sub.add_parser("use", help="switch every terminal to another session")
+    s.add_argument("session", help="number from `cf sessions`, or (part of) its name")
+    s.set_defaults(func=cmd_use)
     return p
 
 
-COMMANDS = {"run", "import", "report"}
+COMMANDS = {"run", "import", "report", "new", "sessions", "use"}
 
 
 def _expand(argv: list[str]) -> list[str]:

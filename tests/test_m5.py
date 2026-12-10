@@ -9,7 +9,7 @@ from chainforge.export import canvas, report
 from chainforge.parsers import parse_pending
 from chainforge.resolver import rebuild
 from chainforge.rules import evaluate
-from chainforge.workspace import Workspace
+from chainforge.workspace import set_current, Workspace
 
 FIX = Path(__file__).parent / "fixtures"
 NXC = FIX / "netexec_smb.txt"
@@ -21,6 +21,7 @@ HASH = "11111111111111111111111111111111"
 def ws(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     w = Workspace.init(tmp_path, "lab")
+    set_current(tmp_path)
     yield w
     w.close()
 
@@ -136,7 +137,9 @@ def test_cli_findings_and_report(tmp_path, monkeypatch, capsys):
     monkeypatch.chdir(tmp_path)
     main(["import", str(FIX / "nmap_basic.xml"), str(NXC)])
     assert main(["report"]) == 0
-    path = tmp_path / f"{tmp_path.name}-report.md"
+    from chainforge.workspace import current_session
+    folder = current_session()
+    path = folder / f"{folder.name}-report.md"
     text = path.read_text()
     assert "## Findings" in text and "Administrative access" in text
 
@@ -144,6 +147,6 @@ def test_cli_findings_and_report(tmp_path, monkeypatch, capsys):
 def test_v1_workspace_still_opens(ws, tmp_path):
     ws.store.set_meta("schema_version", "1")
     ws.close()
-    again = Workspace.find(tmp_path)
+    again = Workspace.open(tmp_path)
     assert again.store.meta("schema_version") == "2"
     again.close()
