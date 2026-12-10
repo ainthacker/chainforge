@@ -2,7 +2,7 @@
 
 One view, redrawn after every capture:
 
-    [ Summary: counts, findings, proven access          ]
+    [ Findings and proven access (only when there are any) ]
     [ Step 1 ]  [ Step 5 ]  [ Step 9 ]
     [ Step 2 ]  [ Step 6 ]  ...         4 steps per column, then the next column
     [ Step 3 ]  [ Step 7 ]
@@ -232,35 +232,30 @@ def build(store: Store) -> dict[str, Any]:
         if a.parsed_by:
             parsed_caps.add(a.capture_id)
 
-    # --- summary card --------------------------------------------------------
+    # --- findings card: only when there is something to report ---------------
     access = sorted((json.loads(r["props"]) for r in store.nodes("access")),
                     key=lambda a: (-_LEVEL_RANK.get(a["level"], 0), a["identity"], _ip_key(a["ip"])))
-    services = [json.loads(r["props"]) for r in store.nodes("service")]
     findings = evaluate(store)
-    summary = [
-        f"# {store.meta('engagement') or 'Engagement'}",
-        f"**{len(host_props)}** hosts · **{len(services)}** open services · "
-        f"**{len({a['identity'] for a in access})}** working accounts · **{len(captures)}** steps",
-    ]
+    dups = sum(1 for e in store.edges() if e["kind"] == "possible_same_host")
+    summary: list[str] = []
     if findings:
-        summary += ["", "## Findings"]
+        summary += ["## Findings"]
         summary += [f"- **{f.severity.capitalize()}** · {f.title} ({len(f.affected)})" for f in findings]
     if access:
-        summary += ["", "## Proven access"]
+        summary += ["", "## Proven access"] if summary else ["## Proven access"]
         summary += [f"- {_ident_label(identities.get(a['identity']), a['identity'])} → **{a['level']}** on "
                     f"{host_name(a['ip'])} (`{a['ip']}`)" for a in access]
-    dups = sum(1 for e in store.edges() if e["kind"] == "possible_same_host")
     if dups:
         summary += ["", f"⚠ {dups} pair(s) of addresses may be the same machine — see the report"]
-    if not captures:
-        summary += ["", "No steps yet. Run your tools as `cf run -- <tool> ...`."]
-    summary += ["", "_Full details: `cf report`_"] if captures else []
-    cols = max(1, -(-len(captures) // ROWS))
-    summary_w = min(cols, 2) * COL_W - (COL_W - CARD_W)
-    summary_text = "\n".join(summary)
-    nodes = [_Node(f"{PREFIX}summary", 0, 0, summary_w, _height(summary_text, width=summary_w),
-                   summary_text, PURPLE if not findings else RED)]
-    grid_top = nodes[0].height + 60
+    nodes: list[_Node] = []
+    grid_top = 0
+    if summary:
+        cols = max(1, -(-len(captures) // ROWS))
+        summary_w = min(cols, 2) * COL_W - (COL_W - CARD_W)
+        summary_text = "\n".join(summary)
+        nodes.append(_Node(f"{PREFIX}summary", 0, 0, summary_w, _height(summary_text, width=summary_w),
+                           summary_text, RED if findings else PURPLE))
+        grid_top = nodes[0].height + 60
 
     # --- step cards ------------------------------------------------------------
     edges: list[dict[str, Any]] = []

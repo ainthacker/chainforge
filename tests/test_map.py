@@ -100,10 +100,12 @@ def test_candidates_split_tokens():
 
 # -- summary card -----------------------------------------------------------------
 
-def test_empty_map_is_just_a_summary(ws):
-    doc = _doc(ws)
-    assert [n["id"] for n in doc["nodes"]] == ["cf-summary"] and doc["edges"] == []
-    assert "No steps yet" in doc["nodes"][0]["text"]
+def test_no_summary_card_without_findings_or_access(ws, monkeypatch, tmp_path):
+    assert _doc(ws) == {"nodes": [], "edges": []}
+    monkeypatch.setenv("PATH", str(tmp_path / "empty"))
+    main(["run", "--", "whoami-missing"])
+    nodes = _ids(_doc(ws))
+    assert set(nodes) == {"cf-step-1"} and nodes["cf-step-1"]["y"] == 0
 
 
 def test_summary_shows_findings_access_and_duplicates(ws):
@@ -222,7 +224,7 @@ def test_corrupt_existing_file_is_replaced(ws, tmp_path):
     out = tmp_path / "lab.canvas"
     out.write_text("{not json")
     canvas.write(ws.store, out)
-    assert json.loads(out.read_text())["nodes"][0]["id"] == "cf-summary"
+    assert json.loads(out.read_text()) == {"nodes": [], "edges": []}
 
 
 # -- CLI: zero setup ------------------------------------------------------------------

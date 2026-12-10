@@ -33,7 +33,7 @@ export CHAINFORGE_MAP_DIR=~/Documents/vault/pentest
 
 ## The map
 
-- **Top:** the summary: hosts, services, working accounts, the **findings**, and
+- **Top (only once there are any):** the **findings** and
   the **proven access** (account → level on host).
 - **Below:** one card per step, 4 per column, then the next column. Each card has
   the command, `↳ builds on step N (…)` when it used something an earlier step found
