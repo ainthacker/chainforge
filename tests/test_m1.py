@@ -117,3 +117,21 @@ def test_cli_end_to_end(tmp_path, monkeypatch, capsys):
 def test_cli_without_workspace(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     assert main(["report"]) == 1
+
+
+def test_short_form_runs_the_tool(tmp_path, monkeypatch, capfd):
+    from chainforge.cli import _expand
+    assert _expand(["nmap", "-sV", "10.0.0.1"]) == ["run", "--", "nmap", "-sV", "10.0.0.1"]
+    assert _expand(["--", "report"]) == ["run", "--", "report"]          # a tool named "report"
+    assert _expand(["report"]) == ["report"]
+    assert _expand(["import", "a.xml"]) == ["import", "a.xml"]
+    assert _expand(["run", "--note", "x", "--", "id"]) == ["run", "--note", "x", "--", "id"]
+    assert _expand(["--version"]) == ["--version"]
+    monkeypatch.chdir(tmp_path)
+    assert main([sys.executable, "-c", "print('hello'); raise SystemExit(3)"]) == 3   # exit code passes through
+    assert "hello" in capfd.readouterr().out
+    ws = Workspace.find(tmp_path)
+    try:
+        assert ws.store.captures()[0].argv[0] == sys.executable
+    finally:
+        ws.close()

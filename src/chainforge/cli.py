@@ -1,13 +1,15 @@
 """`cf` command-line entry point.
 
-Three commands, all a pentester needs:
+All a pentester needs:
 
-    cf run -- <tool> [args]   run a tool, keep its output, update the attack map
+    cf <tool> [args]          run a tool, keep its output, update the attack map
     cf import <file>...       add output produced elsewhere, update the map
     cf report                 write the Markdown report
 
-The first `cf run` / `cf import` in a folder starts the engagement there; the
-map (`<engagement>.canvas`) is rewritten after every capture.
+`cf <tool>` is short for `cf run -- <tool>` (the long form still works, and is
+needed only for a tool literally named "import", "report" or "run"). The first
+capture in a folder starts the engagement there; the map (`<engagement>.canvas`)
+is rewritten after every capture.
 """
 
 from __future__ import annotations
@@ -80,7 +82,7 @@ def cmd_run(args: argparse.Namespace) -> int:
     if argv and argv[0] == "--":
         argv = argv[1:]
     if not argv:
-        _err("usage: cf run [--note TEXT] -- <command> [args...]")
+        _err("usage: cf <command> [args...]   (or: cf run --note TEXT -- <command> ...)")
         return 2
     ws = _open_or_start()
     try:
@@ -117,7 +119,10 @@ def cmd_report(args: argparse.Namespace) -> int:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(prog="cf", description="ChainForge: see your attack chain and findings.")
+    p = argparse.ArgumentParser(
+        prog="cf", description="ChainForge: see your attack chain and findings.",
+        usage="cf <tool> [args...]  |  cf import FILE...  |  cf report",
+        epilog="Example: cf nmap -sV 10.10.10.0/24")
     p.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     sub = p.add_subparsers(dest="cmd", required=True)
 
@@ -136,8 +141,20 @@ def build_parser() -> argparse.ArgumentParser:
     return p
 
 
+COMMANDS = {"run", "import", "report"}
+
+
+def _expand(argv: list[str]) -> list[str]:
+    """`cf nmap -sV x` -> `cf run -- nmap -sV x`. cf's own commands and options pass through."""
+    if not argv or argv[0] in COMMANDS or argv[0] in ("-h", "--help", "--version"):
+        return argv
+    if argv[0] == "--":
+        argv = argv[1:]
+    return ["run", "--", *argv]
+
+
 def main(argv: list[str] | None = None) -> int:
-    args = build_parser().parse_args(argv)
+    args = build_parser().parse_args(_expand(list(sys.argv[1:] if argv is None else argv)))
     try:
         return args.func(args)
     except WorkspaceError as e:

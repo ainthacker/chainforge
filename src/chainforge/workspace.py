@@ -50,7 +50,7 @@ class Workspace:
             root = candidate / DIRNAME
             if (root / DB_NAME).is_file():
                 return cls._open(root)
-        raise WorkspaceError("no engagement here yet: capture something first with `cf run -- <tool>`")
+        raise WorkspaceError("no engagement here yet: capture something first with `cf <tool> ...`")
 
     @classmethod
     def _open(cls, root: Path) -> "Workspace":

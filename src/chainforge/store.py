@@ -23,7 +23,7 @@ CREATE TABLE IF NOT EXISTS meta (
     value TEXT NOT NULL
 );
 
--- One row per thing the operator ran (`cf run`) or brought in (`cf import`).
+-- One row per thing the operator ran (`cf <tool>`) or brought in (`cf import`).
 CREATE TABLE IF NOT EXISTS captures (
     id          INTEGER PRIMARY KEY,
     kind        TEXT NOT NULL CHECK (kind IN ('run', 'import')),
