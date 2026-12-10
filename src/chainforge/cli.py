@@ -83,7 +83,7 @@ def cmd_canvas(args: argparse.Namespace) -> int:
         if path.suffix != ".canvas":
             _err("the output file must end in .canvas")
             return 2
-        stats = canvas.write(ws.store, path, view)
+        stats = canvas.write(ws.store, path, view, relayout=args.relayout)
         print(f"Wrote {path} ({view} view, {stats['nodes']} nodes, {stats['edges']} edges)")
         if not args.once:
             targets = [t for t in _canvas_targets(ws) if Path(t["path"]).resolve() != path]
@@ -367,6 +367,8 @@ def build_parser() -> argparse.ArgumentParser:
                    help="assets: inventory layout (default). chain: one column per step, with 'used' links")
     s.add_argument("--once", action="store_true", help="write once; do not keep it updated")
     s.add_argument("--off", action="store_true", help="stop updating every live canvas")
+    s.add_argument("--relayout", action="store_true",
+                   help="re-lay-out from scratch, discarding any positions you moved in Obsidian")
     s.set_defaults(func=cmd_canvas)
 
     s = sub.add_parser("findings", help="list findings proven by the captured evidence")

@@ -92,6 +92,8 @@ story instead, as a **branching tree** rather than one long line.
 Keep both canvases in your vault to have the inventory and the chain side by side.
 `cf canvas --off` stops updating every live canvas.
 
+Moved cards and want a clean tree again? `cf canvas --view chain --relayout` re-lays it out from scratch.
+
 ## Findings and report
 
 Findings are derived from the same graph as the map, so they always agree with it.

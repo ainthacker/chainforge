@@ -379,7 +379,11 @@ def _build_assets(store: Store) -> dict[str, Any]:
 
 CHAIN_COL_W = 470   # horizontal distance between a step and the step that built on it
 CHAIN_CARD_W = 360
-CHAIN_VGAP = 44     # vertical gap between cards stacked in the same column
+CHAIN_VGAP = 36     # vertical gap between cards stacked in the same column
+
+# Bump when the chain layout algorithm changes, so saved operator positions from
+# an older layout are dropped and the canvas re-lays-out cleanly on the next write.
+LAYOUT_VERSION = 2
 
 # A value in a command's arguments that an earlier step produced. Tokens are
 # split on these so "-u=jdoe" or "DOMAIN\\jdoe" still match a known username.
@@ -392,6 +396,24 @@ def _candidates(token: str) -> set[str]:
         if part:
             out.add(part.lower())
     return out
+
+
+def _as_network(token: str):
+    """A CIDR with more than one address (a scan scope), or None."""
+    if "/" not in token:
+        return None
+    try:
+        net = ipaddress.ip_network(token, strict=False)
+    except ValueError:
+        return None
+    return net if net.num_addresses > 1 else None
+
+
+def _ip_in(ip: str, net) -> bool:
+    try:
+        return ipaddress.ip_address(ip) in net
+    except ValueError:
+        return False
 
 
 def _build_chain(store: Store) -> dict[str, Any]:
@@ -432,11 +454,14 @@ def _build_chain(store: Store) -> dict[str, Any]:
 
     # First step that mentioned each literal value, for the "used" links.
     first_value: dict[str, int] = {}
+    first_host_cap: dict[str, int] = {}   # ip -> first step, for subnet containment
     for row in store.observations():
         d = json.loads(row["data"])
         cap = row["capture_id"]
         for v in _literal_values(d):
             first_value.setdefault(v.lower(), cap)
+        if d.get("ip"):
+            first_host_cap.setdefault(str(d["ip"]), cap)
 
     new_by_cap: dict[int, list[tuple[str, str]]] = {}
     for key, cap in intro.items():
@@ -472,6 +497,10 @@ def _build_chain(store: Store) -> dict[str, Any]:
         danger_of[cap.id] = danger
 
     # --- "used" links: which earlier step each command built on ---------------
+    # A command builds on an earlier step when its arguments name something that
+    # step produced — an exact IP / hostname / username, or a subnet (CIDR) that
+    # contains a host the earlier step discovered. The second case is what turns
+    # a flat list of subnet scans into a tree branching off the discovery.
     used_edges: list[tuple[int, int, str]] = []
     parents: dict[int, list[int]] = {}
     for cap in captures:
@@ -483,9 +512,14 @@ def _build_chain(store: Store) -> dict[str, Any]:
                 src = first_value.get(cand)
                 if src is not None and order[src] < order[cap.id]:
                     matched.setdefault(src, set()).add(cand)
+            net = _as_network(token)
+            if net is not None:
+                for ip, src in first_host_cap.items():
+                    if order[src] < order[cap.id] and _ip_in(ip, net):
+                        matched.setdefault(src, set()).add(str(net))
         for src, values in sorted(matched.items()):
             shown = ", ".join(sorted(values)[:2]) + ("…" if len(values) > 2 else "")
-            used_edges.append((src, cap.id, f"used {shown}"))
+            used_edges.append((src, cap.id, shown))
             parents.setdefault(cap.id, []).append(src)
 
     # --- branching-tree layout -----------------------------------------------
@@ -644,9 +678,9 @@ def unparsed_note(cap) -> str:
     """Why a captured command produced nothing on the map, in plain words."""
     code = cap.exit_code
     if code == 127:
-        return "command not found — is the tool installed and on your PATH?"
+        return "command not found (is the tool installed?)"
     if code not in (0, None):
-        return f"command exited with code {code}; no output to map"
+        return f"command exited with code {code}; no output"
     return "output kept as evidence; no parser for this tool yet"
 
 
@@ -742,7 +776,7 @@ def merge_with_existing(
     return {"nodes": groups + rest, "edges": new["edges"] + hand_edges}, new_state
 
 
-def write(store: Store, path: Path, view: str = "assets") -> dict[str, int]:
+def write(store: Store, path: Path, view: str = "assets", relayout: bool = False) -> dict[str, int]:
     old = None
     if path.is_file():
         try:
@@ -754,7 +788,13 @@ def write(store: Store, path: Path, view: str = "assets") -> dict[str, int]:
         state = json.loads(store.meta(state_key) or "{}")
     except json.JSONDecodeError:
         state = {}
+    # Drop saved operator positions when asked, or when the layout algorithm has
+    # changed under them — otherwise stale positions scatter the fresh layout.
+    if relayout or (view == "chain" and state.get("layout_version") != LAYOUT_VERSION):
+        old, state = None, {}
     doc, state = merge_with_existing(build(store, view), old, state)
+    if view == "chain":
+        state["layout_version"] = LAYOUT_VERSION
     store.set_meta(state_key, json.dumps(state, sort_keys=True))
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".cf-", suffix=".canvas")

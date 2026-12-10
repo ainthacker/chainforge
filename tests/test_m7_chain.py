@@ -247,3 +247,53 @@ def test_default_filenames_differ_by_view(tmp_path, monkeypatch, capsys):
     main(["canvas", "--view", "chain"])
     out = capsys.readouterr().out
     assert "lab.canvas" in out and "lab-chain.canvas" in out
+
+
+def test_subnet_scan_branches_off_the_discovery(ws, fake_tools, monkeypatch, tmp_path):
+    # a command that only fails (finds nothing) still attaches to the discovery of
+    # the subnet it targets, instead of starting its own thread
+    main(["run", "--", "nmap", "-sV", "10.10.10.0/24"])     # 1: finds .5 and .20
+    bindir = tmp_path / "bin2"
+    bindir.mkdir()
+    (bindir / "nxcfail").write_text("#!/bin/sh\nexit 127\n")
+    (bindir / "nxcfail").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bindir}:/usr/bin:/bin")
+    main(["run", "--", "nxcfail", "smb", "10.10.10.0/24"])  # 2: re-scans the subnet, finds nothing
+    main(["run", "--", "nxcfail", "smb", "10.10.10.0/24"])  # 3: re-scans the subnet, finds nothing
+    doc = _chain(ws)
+    edges = _edges(doc)
+    assert edges["cf-used-1-2"]["label"] == "10.10.10.0/24"   # branches off the discovery
+    assert edges["cf-used-1-3"]["label"] == "10.10.10.0/24"
+    nodes = _ids(doc)
+    assert nodes["cf-step-1"]["x"] == 0
+    assert nodes["cf-step-2"]["x"] == nodes["cf-step-3"]["x"] == canvas.CHAIN_COL_W  # children of step 1
+    assert nodes["cf-step-2"]["y"] != nodes["cf-step-3"]["y"]
+
+
+def test_relayout_discards_moved_positions_and_version_bump_heals(ws, tmp_path):
+    out = tmp_path / "c.canvas"
+    ws.import_file(FIX / "nmap_basic.xml")
+    parse_pending(ws)
+    rebuild(ws.store)
+    canvas.write(ws.store, out, "chain")
+    # operator drags a card far away
+    doc = json.loads(out.read_text())
+    for n in doc["nodes"]:
+        if n["id"] == "cf-step-1":
+            n["x"], n["y"] = 9999, 9999
+    out.write_text(json.dumps(doc))
+    # a normal refresh keeps the moved position...
+    canvas.write(ws.store, out, "chain")
+    assert any(n["id"] == "cf-step-1" and n["x"] == 9999 for n in json.loads(out.read_text())["nodes"])
+    # ...but --relayout snaps it back to the computed layout
+    canvas.write(ws.store, out, "chain", relayout=True)
+    assert all(n["x"] != 9999 for n in json.loads(out.read_text())["nodes"])
+
+    # a layout-version change also drops stale positions on the next write
+    out.write_text(json.dumps({"nodes": [{"id": "cf-step-1", "type": "text", "x": 8888,
+                                          "y": 8888, "width": 360, "height": 100, "text": "x"}], "edges": []}))
+    key = f"canvas_state:chain:{out.resolve()}"
+    import json as _j
+    st = _j.loads(ws.store.meta(key)); st["layout_version"] = 0; ws.store.set_meta(key, _j.dumps(st))
+    canvas.write(ws.store, out, "chain")
+    assert all(n["x"] != 8888 for n in json.loads(out.read_text())["nodes"])
