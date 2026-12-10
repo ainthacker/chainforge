@@ -1,5 +1,4 @@
 import json
-import shutil
 from pathlib import Path
 
 import pytest
@@ -16,7 +15,6 @@ FIX = Path(__file__).parent / "fixtures"
 @pytest.fixture
 def ws(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
-    monkeypatch.delenv("CHAINFORGE_WORKSPACE", raising=False)
     w = Workspace.init(tmp_path, "lab")
     yield w
     w.close()
@@ -152,16 +150,11 @@ def test_reparse_and_rebuild_are_idempotent(ws):
 
 def test_cli_import_autoparses_and_lists(tmp_path, monkeypatch, capsys):
     monkeypatch.chdir(tmp_path)
-    monkeypatch.delenv("CHAINFORGE_WORKSPACE", raising=False)
-    assert main(["init", "lab"]) == 0
     assert main(["import", str(FIX / "nmap_basic.xml")]) == 0
-    err = capsys.readouterr().err
-    assert "2 hosts, 5 services" in err
-    assert main(["hosts", "--evidence"]) == 0
-    out = capsys.readouterr().out
-    assert "10.10.10.5  dc01.lab.local, dc01  [Microsoft Windows Server 2019]" in out
-    assert "smb_signing=not_required" in out
-    assert "evidence: capture #1" in out
+    m = json.loads((tmp_path / f"{tmp_path.name}.canvas").read_text())
+    step = {n["id"]: n for n in m["nodes"]}["cf-step-1"]["text"]
+    assert "+ host `10.10.10.5` · dc01.lab.local" in step
+    assert "SMB signing not required" in step
 
 
 def test_cf_run_parses_nmap_output_file(ws, tmp_path, monkeypatch):

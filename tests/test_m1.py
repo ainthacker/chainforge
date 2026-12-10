@@ -1,8 +1,6 @@
-import json
 import os
 import stat
 import sys
-from pathlib import Path
 
 import pytest
 
@@ -15,7 +13,6 @@ from chainforge.workspace import DIRNAME, Workspace, WorkspaceError, sha256_file
 @pytest.fixture
 def ws(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
-    monkeypatch.delenv("CHAINFORGE_WORKSPACE", raising=False)
     w = Workspace.init(tmp_path, "acme-internal")
     yield w
     w.close()
@@ -42,7 +39,6 @@ def test_find_walks_up(ws, tmp_path):
 
 
 def test_find_fails_outside(tmp_path, monkeypatch):
-    monkeypatch.delenv("CHAINFORGE_WORKSPACE", raising=False)
     with pytest.raises(WorkspaceError):
         Workspace.find(tmp_path)
 
@@ -104,22 +100,20 @@ def test_import_copies_and_sniffs(ws, tmp_path):
 
 def test_cli_end_to_end(tmp_path, monkeypatch, capsys):
     monkeypatch.chdir(tmp_path)
-    monkeypatch.delenv("CHAINFORGE_WORKSPACE", raising=False)
-    assert main(["init", "demo"]) == 0
-    assert main(["run", "--", sys.executable, "-c", "print('x')"]) == 0
+    assert main(["run", "--", sys.executable, "-c", "print('x')"]) == 0   # starts the engagement
     f = tmp_path / "notes.txt"
     f.write_text("free text")
     assert main(["import", str(f)]) == 0
-    capsys.readouterr()
-    assert main(["status"]) == 0
-    out = capsys.readouterr().out
-    assert "Captures   : 2" in out and "Artifacts: 3" in out
-    assert main(["log"]) == 0
-    log = capsys.readouterr().out
-    assert "#1" in log and "import notes.txt" in log
+    ws = Workspace.find(tmp_path)
+    try:
+        c = ws.store.counts()
+        assert ws.engagement == tmp_path.name
+        assert c["captures"] == 2 and c["artifacts"] == 3
+    finally:
+        ws.close()
+    assert (tmp_path / f"{tmp_path.name}.canvas").is_file()
 
 
 def test_cli_without_workspace(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
-    monkeypatch.delenv("CHAINFORGE_WORKSPACE", raising=False)
-    assert main(["status"]) == 1
+    assert main(["report"]) == 1

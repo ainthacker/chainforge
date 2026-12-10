@@ -18,7 +18,6 @@ from .store import Store
 
 DIRNAME = ".chainforge"
 DB_NAME = "engagement.db"
-ENV_VAR = "CHAINFORGE_WORKSPACE"
 
 
 class WorkspaceError(Exception):
@@ -45,21 +44,13 @@ class Workspace:
 
     @classmethod
     def find(cls, start: Path | None = None) -> "Workspace":
-        env = os.environ.get(ENV_VAR)
-        if env:
-            root = Path(env).expanduser()
-            if root.name != DIRNAME:
-                root = root / DIRNAME
-            if not (root / DB_NAME).is_file():
-                raise WorkspaceError(f"{ENV_VAR} points at {root}, which is not a workspace")
-            return cls._open(root)
-
+        """The workspace in this folder or the nearest parent folder."""
         here = (start or Path.cwd()).resolve()
         for candidate in (here, *here.parents):
             root = candidate / DIRNAME
             if (root / DB_NAME).is_file():
                 return cls._open(root)
-        raise WorkspaceError("no ChainForge workspace found here or in any parent; run `cf init <name>`")
+        raise WorkspaceError("no engagement here yet: capture something first with `cf run -- <tool>`")
 
     @classmethod
     def _open(cls, root: Path) -> "Workspace":
@@ -118,7 +109,7 @@ def sha256_file(path: Path) -> tuple[str, int]:
 
 
 def guess_tool_from_file(path: Path) -> str | None:
-    """Cheap sniff so `cf status` can say what was imported. Parsers do the real detection."""
+    """Cheap sniff to label imported files. Parsers do the real detection."""
     try:
         head = path.open("rb").read(4096)
     except OSError:

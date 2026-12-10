@@ -1,6 +1,6 @@
 # Copy to ~/.config/chainforge/mappings/<tool>.toml (all engagements)
 # or <engagement>/.chainforge/mappings/<tool>.toml (this engagement only),
-# then edit. Check it with:  cf mappings --test <sample-output-file>
+# then edit. Check it by importing a sample in a test folder:  cf import <sample-output-file>
 #
 # A mapping is plain data: it can only describe hosts, services and domains.
 

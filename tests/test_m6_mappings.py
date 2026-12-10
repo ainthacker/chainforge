@@ -1,16 +1,11 @@
 import json
-import sys
 from pathlib import Path
 
 import pytest
 
-from chainforge.capture import run
-from chainforge.cli import main
-from chainforge.export import canvas, report
-from chainforge.model import HostSeen, ServiceSeen
-from chainforge.parsers import generic, mapping, parse_pending, pick_parser, registry
+from chainforge.model import ServiceSeen
+from chainforge.parsers import mapping, parse_pending, pick_parser, registry
 from chainforge.resolver import rebuild
-from chainforge.rules import evaluate
 from chainforge.workspace import Workspace
 
 FIX = Path(__file__).parent / "fixtures"
@@ -52,7 +47,6 @@ name = "Service"
 @pytest.fixture
 def ws(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
-    monkeypatch.delenv("CHAINFORGE_WORKSPACE", raising=False)
     w = Workspace.init(tmp_path, "lab")
     yield w
     w.close()
@@ -161,102 +155,5 @@ def test_version_bump_reparses_and_removed_mapping_clears(ws, tmp_path):
     (ws.root / "mappings" / "webprobe.toml").unlink()
     parse_pending(ws)
     rebuild(ws.store)
-    # with the mapping gone the file falls back to the generic extractor
-    assert _hosts(ws)["10.10.10.50"]["confidence"] == "mentioned"
-
-
-# -- generic extractor --------------------------------------------------------------
-
-def test_generic_extracts_mentions(tmp_path):
-    f = tmp_path / "out.txt"
-    f.write_text(
-        "target 10.10.10.70 is up\n"
-        "found service at 10.10.10.70:8443 and 10.10.10.71:22\n"
-        "ignore 127.0.0.1, 0.0.0.0, 224.0.0.1, 169.254.1.1 and 999.1.1.1\n"
-    )
-    obs = list(generic.parse(f))
-    assert {o.ip for o in obs if isinstance(o, HostSeen)} == {"10.10.10.70", "10.10.10.71"}
-    assert {(o.ip, o.port) for o in obs if isinstance(o, ServiceSeen)} == {
-        ("10.10.10.70", 8443), ("10.10.10.71", 22)}
-    assert all(o.confidence == "mentioned" for o in obs)
-
-
-def test_generic_only_runs_when_nothing_else_understood_the_capture(ws, tmp_path, monkeypatch):
-    bindir = tmp_path / "bin"
-    bindir.mkdir()
-    (bindir / "nmap").write_text(
-        "#!/bin/sh\n"
-        'while [ "$#" -gt 0 ]; do if [ "$1" = "-oX" ]; then out="$2"; fi; shift; done\n'
-        f'cp "{FIX / "nmap_basic.xml"}" "$out"\n'
-        "echo 'Nmap scan report for 10.10.10.99'\n"   # stdout mentions an extra address
-    )
-    (bindir / "nmap").chmod(0o755)
-    (bindir / "sometool").write_text("#!/bin/sh\necho 'reachable: 10.10.10.80:9000'\n")
-    (bindir / "sometool").chmod(0o755)
-    monkeypatch.setenv("PATH", f"{bindir}:/usr/bin:/bin")
-    main(["run", "--", "nmap", "-sV", "10.10.10.0/24"])
-    main(["run", "--", "sometool"])
-    hosts = _hosts(ws)
-    assert "10.10.10.99" not in hosts                  # nmap capture: XML parser wins
-    assert hosts["10.10.10.80"]["confidence"] == "mentioned"
-    tags = {a.capture_id: a.parsed_by for a in ws.store.artifacts() if a.parsed_by}
-    assert tags == {1: "nmap-xml@1", 2: "generic@1"}
-
-
-def test_mentioned_facts_never_downgrade_or_create_findings(ws, tmp_path):
-    note = tmp_path / "notes.txt"
-    note.write_text("remember 10.10.10.20:445 and 10.10.10.90:3389\n")
-    _build(ws, FIX / "nmap_basic.xml", note)
-    svc = _services(ws)
-    assert svc["10.10.10.20/tcp/445"]["state"] == "open"         # not overwritten by "mentioned"
-    assert svc["10.10.10.20/tcp/445"]["confidence"] == "parsed"
-    assert svc["10.10.10.90/tcp/3389"]["confidence"] == "mentioned"
-    rdp = {f.rule: f for f in evaluate(ws.store)}["rdp-exposed"]
-    assert all("10.10.10.90" not in a for a in rdp.affected)
-
-
-def test_map_and_report_show_mentioned_hosts_faintly(ws, tmp_path):
-    note = tmp_path / "notes.txt"
-    note.write_text("check 10.10.10.90 later\n")
-    _build(ws, FIX / "nmap_basic.xml", note)
-    nodes = {n["id"]: n for n in canvas.build(ws.store)["nodes"]}
-    assert nodes["cf-host-10.10.10.90"]["label"].endswith("mentioned only")
-    assert "color" not in nodes["cf-host-10.10.10.90"]
-    assert "not confirmed by a scan" in nodes["cf-hosthdr-10.10.10.90"]["text"]
-    assert "**2** hosts" in nodes["cf-summary"]["text"] and "+1 address(es)" in nodes["cf-summary"]["text"]
-    edges = {e["id"]: e for e in canvas.build(ws.store)["edges"]}
-    assert edges["cf-e-cap2-10.10.10.90"]["label"] == "mentioned"
-
-    md = report.build(ws.store)
-    assert "Only mentioned in command output (not confirmed by a scan): `10.10.10.90`." in md
-    assert "| 10.10.10.90 |" not in md
-    assert "Output mentions 1 address(es); not confirmed" in md
-
-
-def test_unparsed_text_without_addresses_is_still_not_mapped(ws):
-    run(ws, [sys.executable, "-c", "print('hello')"], echo=False)
-    parse_pending(ws)
-    rebuild(ws.store)
-    text = {n["id"]: n for n in canvas.build(ws.store)["nodes"]}["cf-cap-1"]["text"]
-    assert "no parser for this tool yet" in text
-
-
-# -- cli -----------------------------------------------------------------------------
-
-def test_cli_mappings_list_and_test(ws, capsys, tmp_path):
-    _add_map(ws, "broken.toml", "nope = [")
-    assert main(["mappings"]) == 0
-    out, err = capsys.readouterr()
-    assert "map:masscan-json" in out and "generic" in out
-    assert "mapping skipped: broken.toml" in err
-    assert main(["mappings", "--test", str(FIX / "masscan.json")]) == 0
-    out = capsys.readouterr().out
-    assert out.startswith("Recognised by map:masscan-json@1: 6 observation(s)")
-    assert ws.store.counts()["captures"] == 0  # --test imports nothing
-
-
-def test_cli_mappings_works_outside_a_workspace(tmp_path, monkeypatch, capsys):
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.delenv("CHAINFORGE_WORKSPACE", raising=False)
-    assert main(["mappings"]) == 0
-    assert "built-in" in capsys.readouterr().out
+    # with the mapping gone its facts disappear
+    assert "10.10.10.50" not in _hosts(ws)

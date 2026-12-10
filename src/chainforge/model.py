@@ -17,10 +17,7 @@ class Observation:
 
     locator: str = ""            # e.g. "host[10.0.0.5]/port[tcp/445]" or "line 42"
     observed_at: str | None = None
-    # How sure we are, strongest first:
-    #   proven    - a login or action succeeded
-    #   parsed    - read from a tool's structured / known output format
-    #   mentioned - only appeared somewhere in free text (generic extractor)
+    # proven: a login or action succeeded.  parsed: read from a tool's output.
     confidence: str = "parsed"
 
     def data(self) -> dict[str, Any]:
@@ -99,12 +96,12 @@ TYPES: dict[str, type[Observation]] = {
 }
 
 
-CONFIDENCE_RANK = {"mentioned": 0, "parsed": 1, "proven": 2}
+CONFIDENCE_RANK = {"parsed": 0, "proven": 1}
 
 
 def stronger(a: str | None, b: str | None) -> str:
     """The higher of two confidence levels."""
-    a, b = a or "mentioned", b or "mentioned"
+    a, b = a or "parsed", b or "parsed"
     return a if CONFIDENCE_RANK.get(a, 0) >= CONFIDENCE_RANK.get(b, 0) else b
 
 

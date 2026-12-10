@@ -18,7 +18,6 @@ SECRET = "Placeholder-Pass-1"
 @pytest.fixture
 def ws(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
-    monkeypatch.delenv("CHAINFORGE_WORKSPACE", raising=False)
     w = Workspace.init(tmp_path, "lab")
     yield w
     w.close()
@@ -109,65 +108,6 @@ def test_access_level_only_goes_up(ws, tmp_path):
     assert acc["lab.local\\jdoe@10.10.10.20"]["level"] == "admin"
 
 
-# -- canvas -----------------------------------------------------------------
-
-def test_canvas_shows_access_story_without_secrets(ws):
-    _build(ws, FIX / "nmap_basic.xml", NXC)
-    doc = canvas.build(ws.store)
-    text = json.dumps(doc)
-    assert SECRET not in text and "1111111111111111" not in text
-    nodes = {n["id"]: n for n in doc["nodes"]}
-
-    jdoe = nodes["cf-ident-lab.local\\jdoe"]
-    assert jdoe["color"] == canvas.RED
-    assert "**admin** on ws01.lab.local (`10.10.10.20`)" in jdoe["text"]
-    assert "Working credential: password" in jdoe["text"]
-    assert "#2 @ line 6" in jdoe["text"]
-
-    assert nodes["cf-host-10.10.10.20"]["label"].endswith("ADMIN ACCESS")
-    assert "Access: lab.local\\jdoe (admin, via smb)" in nodes["cf-hosthdr-10.10.10.20"]["text"]
-    assert "## Proven access" in nodes["cf-summary"]["text"]
-    assert "possible duplicate" in nodes["cf-summary"]["text"]
-
-    edges = {e["id"]: e for e in doc["edges"]}
-    assert edges["cf-e-lab.local\\jdoe@10.10.10.20"]["label"] == "admin"
-    assert edges["cf-e-cap2-10.10.10.20"]["label"] == "authenticated"
-    assert edges["cf-e-cap1-10.10.10.20"]["label"] == "discovered"
-    assert any(e["label"].startswith("same host?") for e in doc["edges"])
-    for e in doc["edges"]:
-        assert e["fromNode"] in nodes and e["toNode"] in nodes
-
-
-def test_canvas_identities_do_not_overlap_hosts(ws):
-    _build(ws, FIX / "nmap_basic.xml", NXC)
-    doc = canvas.build(ws.store)
-    idents = [n for n in doc["nodes"] if n["id"].startswith("cf-ident-")]
-    groups = [n for n in doc["nodes"] if n["type"] == "group"]
-    right_edge = max(g["x"] + g["width"] for g in groups)
-    assert all(i["x"] > right_edge for i in idents)
-
-
-def test_redact_cmd():
-    assert canvas._redact_cmd("nxc smb 10.0.0.1 -u jdoe -p S3cret --shares") == \
-        "nxc smb 10.0.0.1 -u jdoe -p *** --shares"
-    assert canvas._redact_cmd("nxc smb x -u a -H aad3:31d6") == "nxc smb x -u a -H ***"
-
-
-def test_cli_access_conflicts_and_log(tmp_path, monkeypatch, capsys):
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.delenv("CHAINFORGE_WORKSPACE", raising=False)
-    main(["init", "lab"])
-    main(["import", str(NXC)])
-    capsys.readouterr()
-    assert main(["access"]) == 0
-    out = capsys.readouterr().out
-    assert out.splitlines()[0].startswith("admin") and "lab.local\\jdoe" in out
-    assert main(["conflicts"]) == 0
-    assert "10.10.10.20  <->  10.10.10.21" in capsys.readouterr().out
-    assert main(["hosts"]) == 0
-    assert "access: lab.local\\jdoe (admin, via smb)" in capsys.readouterr().out
-
-
 def test_cf_run_netexec_end_to_end(ws, tmp_path, monkeypatch):
     """Fake `nxc` that prints the fixture; the password on the command line is hidden on the map."""
     bindir = tmp_path / "bin"
@@ -179,5 +119,5 @@ def test_cf_run_netexec_end_to_end(ws, tmp_path, monkeypatch):
     assert main(["run", "--", "nxc", "smb", "10.10.10.0/24", "-u", "jdoe", "-p", SECRET]) == 0
     assert {r["key"] for r in ws.store.nodes("identity")} == {"lab.local\\jdoe", "ws01\\localadmin"}
     doc = canvas.build(ws.store)
-    cap = {n["id"]: n for n in doc["nodes"]}["cf-cap-1"]["text"]
+    cap = {n["id"]: n for n in doc["nodes"]}["cf-step-1"]["text"]
     assert "-p ***" in cap and SECRET not in json.dumps(doc)

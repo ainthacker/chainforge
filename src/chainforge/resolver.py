@@ -70,7 +70,7 @@ def rebuild(store: Store) -> dict[str, int]:
     links: list[tuple[str, str, str, str, str, str | None, int]] = []
 
     def host(ip: str, conf: str) -> _Acc:
-        h = hosts.setdefault(ip, _Acc("host", ip, {"ip": ip, "hostnames": [], "confidence": "mentioned"}))
+        h = hosts.setdefault(ip, _Acc("host", ip, {"ip": ip, "hostnames": [], "confidence": "parsed"}))
         h.props["confidence"] = stronger(h.props["confidence"], conf)
         return h
 
@@ -96,7 +96,7 @@ def rebuild(store: Store) -> dict[str, int]:
             s = services.setdefault(
                 key,
                 _Acc("service", key, {"ip": ip, "port": data["port"], "proto": data["proto"],
-                                      "props": {}, "scripts": {}, "confidence": "mentioned"}),
+                                      "props": {}, "scripts": {}, "confidence": "parsed"}),
             )
             s.seen(when, oid)
             # A weaker observation never overwrites what a stronger one said.

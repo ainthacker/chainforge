@@ -20,7 +20,6 @@ HASH = "11111111111111111111111111111111"
 @pytest.fixture
 def ws(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
-    monkeypatch.delenv("CHAINFORGE_WORKSPACE", raising=False)
     w = Workspace.init(tmp_path, "lab")
     yield w
     w.close()
@@ -135,18 +134,11 @@ def test_report_with_unparsed_command(ws):
 
 def test_cli_findings_and_report(tmp_path, monkeypatch, capsys):
     monkeypatch.chdir(tmp_path)
-    monkeypatch.delenv("CHAINFORGE_WORKSPACE", raising=False)
-    main(["init", "lab"])
     main(["import", str(FIX / "nmap_basic.xml"), str(NXC)])
-    capsys.readouterr()
-    assert main(["findings"]) == 0
-    out = capsys.readouterr().out
-    assert out.startswith("[HIGH    ] Administrative access")
     assert main(["report"]) == 0
-    path = tmp_path / "lab-report.md"
-    assert path.is_file() and "## Findings" in path.read_text()
-    assert main(["report", "-o", str(tmp_path / "out" / "r.md")]) == 0
-    assert (tmp_path / "out" / "r.md").is_file()
+    path = tmp_path / f"{tmp_path.name}-report.md"
+    text = path.read_text()
+    assert "## Findings" in text and "Administrative access" in text
 
 
 def test_v1_workspace_still_opens(ws, tmp_path):

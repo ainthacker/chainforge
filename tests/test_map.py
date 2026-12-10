@@ -1,0 +1,263 @@
+"""The attack map: one chain view with a summary card, redrawn after every capture."""
+
+import json
+from pathlib import Path
+
+import pytest
+
+from chainforge.cli import main
+from chainforge.export import canvas
+from chainforge.parsers import parse_pending
+from chainforge.resolver import rebuild
+from chainforge.workspace import Workspace
+
+FIX = Path(__file__).parent / "fixtures"
+NXC = FIX / "netexec_smb.txt"
+SECRET = "Placeholder-Pass-1"
+
+
+@pytest.fixture
+def ws(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    w = Workspace.init(tmp_path, "lab")
+    yield w
+    w.close()
+
+
+@pytest.fixture
+def fake_tools(tmp_path, monkeypatch):
+    """A fake nmap (writes nmap_basic.xml via -oX) and nxc (prints the NetExec fixture)."""
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    nmap = bindir / "nmap"
+    nmap.write_text(
+        "#!/bin/sh\n"
+        'while [ "$#" -gt 0 ]; do if [ "$1" = "-oX" ]; then out="$2"; fi; shift; done\n'
+        f'cp "{FIX / "nmap_basic.xml"}" "$out"\n'
+        "echo 'Nmap done'\n"
+    )
+    nxc = bindir / "nxc"
+    nxc.write_text(f'#!/bin/sh\ncat "{NXC}"\n')
+    for f in (nmap, nxc):
+        f.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bindir}:/usr/bin:/bin")
+    return bindir
+
+
+def _import(ws, *files):
+    for f in files:
+        ws.import_file(f)
+    parse_pending(ws)
+    rebuild(ws.store)
+
+
+def _doc(ws):
+    return canvas.build(ws.store)
+
+
+def _ids(doc):
+    return {n["id"]: n for n in doc["nodes"]}
+
+
+def _edges(doc):
+    return {e["id"]: e for e in doc["edges"]}
+
+
+def _overlap(a, b):
+    return not (a["x"] + a["width"] <= b["x"] or b["x"] + b["width"] <= a["x"]
+                or a["y"] + a["height"] <= b["y"] or b["y"] + b["height"] <= a["y"])
+
+
+# -- helpers ----------------------------------------------------------------------
+
+def test_strip_added_output_and_display():
+    cmd = "nmap -sV 10.0.0.1 -oX /home/u/.chainforge/artifacts/3/nmap.xml"
+    assert canvas._strip_added_output(cmd) == "nmap -sV 10.0.0.1"
+    assert canvas._strip_added_output("nmap -oX myscan.xml 10.0.0.1") == "nmap -oX myscan.xml 10.0.0.1"
+    assert canvas._display_cmd("nxc smb x -u a -p s3cret -oX /x/.chainforge/artifacts/1/n.xml") == \
+        "nxc smb x -u a -p ***"
+    assert canvas._redact_cmd("nxc smb x -u a -H aad3:31d6") == "nxc smb x -u a -H ***"
+
+
+def test_unparsed_note_wording():
+    class C:
+        def __init__(self, code):
+            self.exit_code = code
+    assert "not found" in canvas.unparsed_note(C(127))
+    assert "code 2" in canvas.unparsed_note(C(2))
+    assert "no parser" in canvas.unparsed_note(C(0))
+
+
+def test_height_accounts_for_headings():
+    assert canvas._height("# Big title\n## Section\nline", width=400) > \
+        canvas._height("line one\nline two\nline three", width=400)
+
+
+def test_candidates_split_tokens():
+    assert "jdoe" in canvas._candidates("LAB\\jdoe")
+    assert "jdoe" in canvas._candidates("-u=jdoe")
+
+
+# -- summary card -----------------------------------------------------------------
+
+def test_empty_map_is_just_a_summary(ws):
+    doc = _doc(ws)
+    assert [n["id"] for n in doc["nodes"]] == ["cf-summary"] and doc["edges"] == []
+    assert "No steps yet" in doc["nodes"][0]["text"]
+
+
+def test_summary_shows_findings_access_and_duplicates(ws):
+    _import(ws, FIX / "nmap_basic.xml", NXC)
+    s = _ids(_doc(ws))["cf-summary"]
+    assert s["color"] == canvas.RED
+    assert "## Findings" in s["text"] and "Administrative access" in s["text"]
+    assert "## Proven access" in s["text"]
+    assert "lab.local\\jdoe → **admin** on ws01.lab.local (`10.10.10.20`)" in s["text"]
+    assert "may be the same machine" in s["text"]
+
+
+# -- step cards -------------------------------------------------------------------
+
+def test_card_lists_only_new_facts_and_counts_confirmations(ws):
+    _import(ws, FIX / "nmap_basic.xml", FIX / "nmap_followup.xml")
+    nodes = _ids(_doc(ws))
+    s1, s2 = nodes["cf-step-1"]["text"], nodes["cf-step-2"]["text"]
+    assert "+ host `10.10.10.5`" in s1 and "+ host `10.10.10.20`" in s1
+    assert "+ 80/tcp http on `10.10.10.20`" in s2
+    assert "+ host `10.10.10.5`" not in s2
+    assert "re-confirmed" in s2
+
+
+def test_card_shows_access_and_turns_red(ws):
+    _import(ws, FIX / "nmap_basic.xml", NXC)
+    s2 = _ids(_doc(ws))["cf-step-2"]
+    assert "+ domain `lab.local`" in s2["text"]
+    assert "+ **admin** access: lab.local\\jdoe on `10.10.10.20`" in s2["text"]
+    assert s2["color"] == canvas.RED
+
+
+def test_empty_steps_shrink_to_two_lines(ws, monkeypatch, tmp_path):
+    monkeypatch.setenv("PATH", str(tmp_path / "empty"))
+    main(["run", "--", "definitely-missing-tool"])
+    cap = ws.store.start_capture("run", argv=["nmap", "-sV", "x"], cwd=".")
+    ws.store.finish_capture(cap, 2)
+    nodes = _ids(_doc(ws))
+    assert nodes["cf-step-1"]["text"].count("\n") == 1
+    assert "command not found" in nodes["cf-step-1"]["text"]
+    assert "code 2" in nodes[f"cf-step-{cap}"]["text"]
+
+
+def test_causal_link_is_shown_inside_the_card(ws, fake_tools):
+    main(["run", "--", "nmap", "-sV", "10.10.10.0/24"])                               # 1
+    main(["run", "--", "nxc", "smb", "10.10.10.20"])                                  # 2: uses .20
+    main(["run", "--", "nxc", "smb", "10.10.10.0/24", "-u", "jdoe", "-p", SECRET])    # 3: uses jdoe
+    nodes = _ids(_doc(ws))
+    assert "↳ builds on step 1 (10.10.10.20)" in nodes["cf-step-2"]["text"]
+    assert "builds on step 2" in nodes["cf-step-3"]["text"] and "jdoe" in nodes["cf-step-3"]["text"]
+    assert "builds on" not in nodes["cf-step-1"]["text"]
+
+
+def test_subnet_link_even_when_the_command_finds_nothing(ws, fake_tools, monkeypatch, tmp_path):
+    main(["run", "--", "nmap", "-sV", "10.10.10.0/24"])
+    (fake_tools / "nxcfail").write_text("#!/bin/sh\necho nope\n")
+    (fake_tools / "nxcfail").chmod(0o755)
+    main(["run", "--", "nxcfail", "smb", "10.10.10.0/24"])
+    # finds nothing, so it is a short card; the link only shows on cards with results
+    assert "no parser" in _ids(_doc(ws))["cf-step-2"]["text"]
+    main(["run", "--", "nxc", "smb", "10.10.10.0/24"])
+    assert "↳ builds on step 1 (10.10.10.0/24)" in _ids(_doc(ws))["cf-step-3"]["text"]
+
+
+def test_commands_hide_added_oX_and_mask_secrets(ws, fake_tools):
+    main(["run", "--", "nmap", "-sV", "10.10.10.0/24"])
+    main(["run", "--", "nxc", "smb", "10.10.10.5", "-u", "jdoe", "-p", SECRET])
+    doc = _doc(ws)
+    nodes = _ids(doc)
+    assert "-oX" not in nodes["cf-step-1"]["text"] and ".chainforge" not in nodes["cf-step-1"]["text"]
+    assert "-p ***" in nodes["cf-step-2"]["text"] and SECRET not in json.dumps(doc)
+
+
+# -- layout ---------------------------------------------------------------------------
+
+def test_grid_wraps_four_down_then_right_and_nothing_overlaps(ws, fake_tools):
+    for i in range(5):
+        main(["run", "--", "nmap", "-sV", f"10.0.{i}.0/24"])
+    doc = _doc(ws)
+    nodes = _ids(doc)
+    assert nodes["cf-step-1"]["x"] == nodes["cf-step-4"]["x"] == 0
+    assert nodes["cf-step-1"]["y"] < nodes["cf-step-2"]["y"] < nodes["cf-step-3"]["y"] < nodes["cf-step-4"]["y"]
+    assert nodes["cf-step-5"]["x"] == canvas.COL_W and nodes["cf-step-5"]["y"] == nodes["cf-step-1"]["y"]
+    assert nodes["cf-step-1"]["y"] > nodes["cf-summary"]["height"]          # grid sits below the summary
+    edges = _edges(doc)
+    assert edges["cf-then-4-5"]["fromSide"] == "right"
+    assert edges["cf-then-1-2"]["fromSide"] == "bottom"
+    cards = doc["nodes"]
+    assert not any(_overlap(a, b) for i, a in enumerate(cards) for b in cards[i + 1:])
+    for e in doc["edges"]:
+        assert e["fromNode"] in nodes and e["toNode"] in nodes
+
+
+def test_redraw_keeps_hand_made_notes_only(ws, tmp_path):
+    out = tmp_path / "lab.canvas"
+    _import(ws, FIX / "nmap_basic.xml")
+    canvas.write(ws.store, out)
+    doc = json.loads(out.read_text())
+    for n in doc["nodes"]:
+        if n["id"] == "cf-step-1":
+            n["x"] = 9999                                                    # moved by hand
+    doc["nodes"].append({"id": "mine", "type": "text", "x": 0, "y": -500, "width": 200, "height": 60,
+                         "text": "my note"})
+    doc["edges"] += [{"id": "e1", "fromNode": "mine", "toNode": "cf-step-1"},
+                     {"id": "e2", "fromNode": "mine", "toNode": "cf-gone"}]
+    out.write_text(json.dumps(doc))
+    canvas.write(ws.store, out)
+    again = json.loads(out.read_text())
+    nodes = _ids(again)
+    assert nodes["mine"]["text"] == "my note"
+    assert nodes["cf-step-1"]["x"] == 0                                      # simply redrawn
+    assert {e["id"] for e in again["edges"]} >= {"e1"} and "e2" not in {e["id"] for e in again["edges"]}
+
+
+def test_corrupt_existing_file_is_replaced(ws, tmp_path):
+    out = tmp_path / "lab.canvas"
+    out.write_text("{not json")
+    canvas.write(ws.store, out)
+    assert json.loads(out.read_text())["nodes"][0]["id"] == "cf-summary"
+
+
+# -- CLI: zero setup ------------------------------------------------------------------
+
+def test_first_run_starts_the_engagement_and_draws_the_map(tmp_path, monkeypatch, capsys, fake_tools):
+    eng = tmp_path / "acme"
+    eng.mkdir()
+    monkeypatch.chdir(eng)
+    assert main(["run", "--", "nmap", "-sV", "10.10.10.0/24"]) == 0
+    err = capsys.readouterr().err
+    assert "new engagement 'acme'" in err
+    m = eng / "acme.canvas"
+    assert f"map: {m}" in err
+    assert (eng / ".chainforge").is_dir()
+    main(["run", "--", "nxc", "smb", "10.10.10.0/24", "-u", "jdoe", "-p", SECRET])
+    nodes = _ids(json.loads(m.read_text()))
+    assert {"cf-summary", "cf-step-1", "cf-step-2"} <= set(nodes)
+    assert "new engagement" not in capsys.readouterr().err                # only on first use
+
+
+def test_map_dir_setting_puts_map_and_report_in_the_vault(tmp_path, monkeypatch):
+    vault = tmp_path / "vault" / "pentest"
+    monkeypatch.setenv("CHAINFORGE_MAP_DIR", str(vault))
+    eng = tmp_path / "lab"
+    eng.mkdir()
+    monkeypatch.chdir(eng)
+    assert main(["import", str(FIX / "nmap_basic.xml")]) == 0
+    assert main(["report"]) == 0
+    assert (vault / "lab.canvas").is_file() and (vault / "lab-report.md").is_file()
+    assert not (eng / "lab.canvas").exists()
+
+
+def test_refuses_to_start_an_engagement_in_home(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.chdir(tmp_path)
+    assert main(["run", "--", "true"]) == 1
+    assert "inside a folder for this engagement" in capsys.readouterr().err
+    assert not (tmp_path / ".chainforge").exists()
