@@ -138,15 +138,47 @@ def test_card_shows_access_and_turns_red(ws):
     assert s2["color"] == canvas.RED
 
 
-def test_empty_steps_shrink_to_two_lines(ws, monkeypatch, tmp_path):
-    monkeypatch.setenv("PATH", str(tmp_path / "empty"))
+def test_steps_without_facts_show_what_the_command_printed(ws, tmp_path, monkeypatch):
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    (bindir / "whoami").write_text("#!/bin/sh\necho tural\n")
+    (bindir / "many").write_text("#!/bin/sh\nfor i in 1 2 3 4 5 6 7 8 9; do echo line$i; done\n")
+    for f in bindir.iterdir():
+        f.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bindir}:/usr/bin:/bin")
+    main(["run", "--", "whoami"])
+    main(["run", "--", "many"])
     main(["run", "--", "definitely-missing-tool"])
     cap = ws.store.start_capture("run", argv=["nmap", "-sV", "x"], cwd=".")
     ws.store.finish_capture(cap, 2)
     nodes = _ids(_doc(ws))
-    assert nodes["cf-step-1"]["text"].count("\n") == 1
-    assert "command not found" in nodes["cf-step-1"]["text"]
-    assert "code 2" in nodes[f"cf-step-{cap}"]["text"]
+    assert nodes["cf-step-1"]["text"] == "**Step 1** · `whoami`\n```\ntural\n```"
+    many = nodes["cf-step-2"]["text"]
+    assert "line6" in many and "line7" not in many and "3 more line(s) in the evidence" in many
+    assert "command not found" in nodes["cf-step-3"]["text"]
+    assert "code 2" in nodes[f"cf-step-{cap}"]["text"]          # no output at all: say why
+
+
+def test_shown_output_masks_secrets(ws, tmp_path, monkeypatch):
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    (bindir / "leaky").write_text(
+        "#!/bin/sh\n"
+        "echo 'password=Summer2024!'\n"
+        "echo 'Administrator:500:aad3b435b51404eeaad3b435b51404ee:31d6cfe0d16ae931b73c59d7e0c089c0:::'\n"
+        "echo 'Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.abcdefgh'\n"
+        "echo 'api_key: sk-live-123456'\n"
+        "echo 'ticket doIFmjCCBZagAwIBBaEDAgEWooIEozCCBJ9hggSbMIIEl6ADAgEFoQwbCkxBQi5MT0NBTA=='\n"
+        "echo '/Users/someone/Desktop/Projects/a-rather-long-engagement-folder-name'\n"
+    )
+    (bindir / "leaky").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bindir}:/usr/bin:/bin")
+    main(["run", "--", "leaky"])
+    text = _ids(_doc(ws))["cf-step-1"]["text"]
+    assert "/Users/someone/Desktop/Projects/a-rather-long-engagement-folder-name" in text  # paths stay
+    for secret in ("Summer2024", "31d6cfe0d16ae931b73c59d7e0c089c0", "eyJhbGci", "sk-live", "doIFmjCC"):
+        assert secret not in text
+    assert "password=***" in text and "Administrator:500:***" in text
 
 
 def test_causal_link_is_shown_inside_the_card(ws, fake_tools):
@@ -164,8 +196,8 @@ def test_subnet_link_even_when_the_command_finds_nothing(ws, fake_tools, monkeyp
     (fake_tools / "nxcfail").write_text("#!/bin/sh\necho nope\n")
     (fake_tools / "nxcfail").chmod(0o755)
     main(["run", "--", "nxcfail", "smb", "10.10.10.0/24"])
-    # finds nothing, so it is a short card; the link only shows on cards with results
-    assert "no parser" in _ids(_doc(ws))["cf-step-2"]["text"]
+    # no facts: the card shows the output; the link only shows on cards with results
+    assert "nope" in _ids(_doc(ws))["cf-step-2"]["text"]
     main(["run", "--", "nxc", "smb", "10.10.10.0/24"])
     assert "↳ builds on step 1 (10.10.10.0/24)" in _ids(_doc(ws))["cf-step-3"]["text"]
 
@@ -265,7 +297,7 @@ def test_refuses_to_start_an_engagement_in_home(tmp_path, monkeypatch, capsys):
     assert not (tmp_path / ".chainforge").exists()
 
 
-def test_scan_with_no_live_hosts_says_so_not_no_parser(ws, tmp_path, monkeypatch):
+def test_scan_with_no_live_hosts_shows_nmaps_own_words(ws, tmp_path, monkeypatch):
     bindir = tmp_path / "bin"
     bindir.mkdir()
     (bindir / "nmap").write_text(
@@ -281,4 +313,4 @@ def test_scan_with_no_live_hosts_says_so_not_no_parser(ws, tmp_path, monkeypatch
     monkeypatch.setenv("PATH", f"{bindir}:/usr/bin:/bin")
     main(["run", "--", "nmap", "-sV", "10.10.10.161"])
     text = _ids(_doc(ws))["cf-step-1"]["text"]
-    assert "0 hosts up" in text and "no parser" not in text
+    assert "Host seems down" in text and "no parser" not in text

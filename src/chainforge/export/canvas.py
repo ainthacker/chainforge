@@ -9,7 +9,8 @@ One view, redrawn after every capture:
     [ Step 4 ]  [ Step 8 ]
 
 Each step card shows the command, which earlier step it built on, and only the
-new facts it produced. Steps that produced nothing shrink to two lines.
+new facts it produced. Steps with no facts show the first lines the command
+printed (secrets masked), or why there is nothing to show.
 Nodes and edges you add by hand in Obsidian (ids not starting with ``cf-``)
 are kept when the map is redrawn.
 """
@@ -147,6 +148,46 @@ def unparsed_note(cap, parsed: bool = False) -> str:
     return "output kept as evidence; no parser for this tool yet"
 
 
+# --- what a command printed (for steps no parser turned into facts) -------------
+
+OUTPUT_LINES = 6        # lines shown on a card
+OUTPUT_WIDTH = 90       # characters per line
+_ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]|\r")
+_SECRET_PATTERNS = [
+    # key = value / key: value, for names that usually hold a secret
+    (re.compile(r"(?i)\b(pass(?:word|wd)?|pwd|secret|token|api[_-]?key|auth|cookie|session|"
+                r"private[_-]?key|aeskey|hash(?:es)?|nthash|lmhash)\b(\s*[:=]\s*)(\S+)"), r"\1\2***"),
+    (re.compile(r"(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]{8,}"), r"\1 ***"),
+    # NTLM-style hashes (LM:NT), then any long hex / base64 run
+    (re.compile(r"\b[0-9a-fA-F]{32}:[0-9a-fA-F]{32}\b"), "***"),
+    (re.compile(r"\b[0-9a-fA-F]{32,}\b"), "***"),
+    # long base64-ish run with digits (keys, tickets); "/" excluded so paths stay readable
+    (re.compile(r"(?<![/\w])(?=[A-Za-z+]*\d)[A-Za-z0-9+]{40,}={0,2}"), "***"),
+    (re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*"), "*** private key ***"),
+]
+
+
+def mask_secrets(line: str) -> str:
+    for pat, repl in _SECRET_PATTERNS:
+        line = pat.sub(repl, line)
+    return line
+
+
+def output_preview(path: Path | None) -> list[str]:
+    """The first few non-empty lines a command printed, secrets masked."""
+    if path is None or not path.is_file():
+        return []
+    try:
+        raw = path.open("rb").read(64 * 1024).decode("utf-8", errors="replace")
+    except OSError:
+        return []
+    lines = [ln.rstrip() for ln in _ANSI.sub("", raw).splitlines() if ln.strip()]
+    shown = [mask_secrets(ln)[:OUTPUT_WIDTH] for ln in lines[:OUTPUT_LINES]]
+    if len(lines) > OUTPUT_LINES:
+        shown.append(f"… {len(lines) - OUTPUT_LINES} more line(s) in the evidence")
+    return [ln.replace("```", "` ` `") for ln in shown]  # never close the code block
+
+
 # --- "builds on": which earlier step a command used -----------------------------
 
 _TOKEN_SPLIT = re.compile(r"[\\=@:,]")
@@ -227,10 +268,18 @@ def build(store: Store) -> dict[str, Any]:
     order = {cap.id: i for i, cap in enumerate(captures)}
     files_of: dict[int, list[str]] = {}
     parsed_caps: set[int] = set()
+    out_file: dict[int, dict[str, Path]] = {}   # capture -> role -> file
+    root = Path(store.db_path).parent
     for a in store.artifacts():
         files_of.setdefault(a.capture_id, []).append(a.original_name or a.path)
+        out_file.setdefault(a.capture_id, {})[a.role] = root / a.path
         if a.parsed_by:
             parsed_caps.add(a.capture_id)
+
+    def preview(cap_id: int) -> list[str]:
+        files = out_file.get(cap_id, {})
+        return (output_preview(files.get("stdout")) or output_preview(files.get("imported"))
+                or output_preview(files.get("stderr")))
 
     # --- findings card: only when there is something to report ---------------
     access = sorted((json.loads(r["props"]) for r in store.nodes("access")),
@@ -264,8 +313,14 @@ def build(store: Store) -> dict[str, Any]:
         cmd = _display_cmd(" ".join(cap.argv or [])) if cap.kind == "run" \
             else "import " + ", ".join(files_of.get(cap.id, []))
         head = f"**Step {i + 1}** · `{cmd}`"
-        if cap.id not in touched:   # produced nothing: two lines
-            text, color = f"{head}\n_{unparsed_note(cap, cap.id in parsed_caps)}_", None
+        if cap.id not in touched:   # no facts: show what the command printed
+            shown = [] if cap.exit_code == 127 else preview(cap.id)
+            if shown:
+                code = "" if cap.exit_code in (0, None) else f"_exit {cap.exit_code}_\n"
+                text = f"{head}\n{code}```\n" + "\n".join(shown) + "\n```"
+            else:
+                text = f"{head}\n_{unparsed_note(cap, cap.id in parsed_caps)}_"
+            color = None
             h = _height(text, min_h=70)
         else:
             lines = [head, f"{_ts(cap.started_at)}" + (f" · exit {cap.exit_code}" if cap.kind == "run" else "")]

@@ -39,8 +39,9 @@ export CHAINFORGE_MAP_DIR=~/Documents/vault/pentest
   the command, `↳ builds on step N (…)` when it used something an earlier step found
   (an IP, hostname, username, or a subnet containing a discovered host), and only
   the **new** facts it produced. Red cards contain admin access or a weak setting.
-- Steps that found nothing (`whoami`, a failed or missing tool) shrink to two lines
-  that say why.
+- Every other step shows what the command printed: the first 6 lines, with
+  passwords, hashes, tokens and keys masked as `***`. The full output stays in the
+  evidence. A missing tool or a run with no output says why instead.
 
 Notes and arrows you add yourself in Obsidian are kept when the map is redrawn.
 
@@ -65,7 +66,7 @@ suggest attack steps.
 ## Supported tools
 
 nmap (XML, added automatically by `cf run`), NetExec, and masscan (`-oJ`). Any
-other command is still recorded as a step with its output kept as evidence.
+other command is still a step on the map, showing what it printed.
 
 Tools with JSON / JSONL / CSV output can be added with a few lines of TOML, no
 code: copy `src/chainforge/mappings/TEMPLATE.toml.example` to
