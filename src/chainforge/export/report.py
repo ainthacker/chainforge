@@ -1,7 +1,7 @@
 """Markdown report generated from the same graph as the map.
 
 Sections: summary, attack chain (what each command proved, in order),
-findings, asset inventory, accounts, and an evidence appendix with the
+asset inventory, accounts, and an evidence appendix with the
 SHA-256 of every raw artifact so the evidence can be verified later.
 Secrets never appear: accounts show only the credential type and a one-way
 fingerprint, and secrets on command lines are masked.
@@ -17,11 +17,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from ..rules import Finding, evaluate
 from ..store import Store
 from .canvas import display_argv, unparsed_note
-
-SEVERITY_LABEL = {"critical": "Critical", "high": "High", "medium": "Medium", "low": "Low", "info": "Info"}
 
 
 def _ip_key(ip: str):
@@ -52,7 +49,6 @@ def build(store: Store, now: str | None = None) -> str:
     access = [json.loads(r["props"]) for r in store.nodes("access")]
     domains = sorted(r["key"] for r in store.nodes("domain"))
     captures = store.captures()
-    findings = evaluate(store)
 
     def host_label(ip: str) -> str:
         names = hosts.get(ip, {}).get("hostnames") or []
@@ -76,19 +72,11 @@ def build(store: Store, now: str | None = None) -> str:
     w("")
     w("## Summary")
     w("")
-    counts: dict[str, int] = {}
-    for f in findings:
-        counts[f.severity] = counts.get(f.severity, 0) + 1
     n_services = sum(len(v) for v in services.values())
     w(f"- **{len(hosts)}** hosts and **{n_services}** open services identified"
       + (f" in domain(s) {', '.join(f'`{d}`' for d in domains)}" if domains else "") + ".")
     w(f"- **{len(identities)}** working account(s); "
       f"**{len({a['ip'] for a in access if a['level'] != 'user'})}** host(s) reached with administrative rights.")
-    if findings:
-        w("- Findings: " + ", ".join(f"**{counts[s]}** {SEVERITY_LABEL[s].lower()}"
-                                     for s in SEVERITY_LABEL if s in counts) + ".")
-    else:
-        w("- No findings were derived from the captured evidence.")
     w("")
 
     # --- attack chain -----------------------------------------------------------
@@ -135,15 +123,6 @@ def build(store: Store, now: str | None = None) -> str:
     if not captures:
         w("_No commands captured yet._")
     w("")
-
-    # --- findings ---------------------------------------------------------------
-    w("## Findings")
-    w("")
-    if not findings:
-        w("_None._")
-        w("")
-    for i, f in enumerate(findings, 1):
-        _finding(w, i, f)
 
     # --- assets -----------------------------------------------------------------
     w("## Assets")
@@ -204,25 +183,6 @@ def build(store: Store, now: str | None = None) -> str:
         w(f"| #{a.capture_id} | `{a.path}` | `{a.sha256}` |")
     w("")
     return "\n".join(out)
-
-
-def _finding(w, i: int, f: Finding) -> None:
-    w(f"### {i}. {f.title}")
-    w("")
-    w(f"**Severity:** {SEVERITY_LABEL.get(f.severity, f.severity)}")
-    w("")
-    w(f.description)
-    w("")
-    w("**Affected**")
-    w("")
-    for a in f.affected:
-        w(f"- {a}")
-    w("")
-    if f.evidence:
-        w("**Evidence:** " + "; ".join(f"`{e}`" for e in dict.fromkeys(f.evidence)))
-        w("")
-    w(f"**Recommendation:** {f.remediation}")
-    w("")
 
 
 def write(store: Store, path: Path) -> int:

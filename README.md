@@ -1,10 +1,10 @@
 # ChainForge
 
-See your attack chain and findings while you work.
+See your attack chain while you work.
 
 Put `cf` in front of your commands. ChainForge keeps each tool's output as
-evidence, reads the facts out of it, and redraws one attack map in Obsidian after
-every command: what each step found, which earlier step it built on, and what it proves.
+evidence and redraws one attack map in Obsidian after every command: what you ran,
+what it printed, and for nmap and NetExec which hosts, services and logins it found.
 
 ## Install
 
@@ -94,8 +94,8 @@ To run a tool whose name is also a cf command (`import`, `report`, `new`,
 
 ## The map
 
-- **Top (only once there are any):** a red box with the **findings**, a green box
-  with the **proven access** (account → level on host).
+- **Top (only once a login has worked):** a green box with the **proven access**
+  (account → level on host).
 - **Below:** one card per step, 4 per column, then the next column. The card
   colour and tag say what kind of step it was:
 
@@ -130,33 +130,23 @@ a one-way fingerprint is kept to recognise the same credential across hosts. The
 so they can contain secrets the tool printed: that folder is private to your user
 account; never share or commit it.
 
-## Findings
+## Which tools are understood
 
-| Rule | Severity |
-|---|---|
-| Administrative access obtained with valid credentials | High |
-| Same local credential accepted on multiple hosts (by fingerprint) | High / Medium |
-| SMB signing not required | Medium |
-| SMBv1 protocol enabled | Medium |
-| Remote Desktop exposed | Low |
+Every command shows up on the map with what it printed. That needs nothing
+tool-specific, and there are no plans to add more.
 
-Each finding in the report lists affected hosts, the exact evidence (step, file,
-line) and a remediation. Findings describe what the evidence proves; they do not
-suggest attack steps.
-
-## Supported tools
-
-nmap (XML, added automatically by `cf`), NetExec, and masscan (`-oJ`). Any
-other command is still a step on the map, showing what it printed.
-
-Tools with JSON / JSONL / CSV output can be added with a few lines of TOML, no
-code: copy `src/chainforge/mappings/TEMPLATE.toml.example` to
-`~/.config/chainforge/mappings/<tool>.toml`.
+Output from **three tools is also read into facts**: nmap (its XML, which `cf`
+asks nmap for automatically), NetExec and masscan (`-oJ`). Those facts (hosts,
+services, domains, logins that worked) are what give the map its extras: the
+**New** and **Access** boxes, `↳ builds on step N`, the red route to access, and
+the proven-access box. Without them every card would just show output.
 
 ## How it works
 
 ```
-cf <tool> -> output kept read-only (.chainforge/, SHA-256) -> parsers -> facts -> graph -> map + report
+cf <tool>  ->  output saved read-only in .chainforge/ (with SHA-256)
+           ->  nmap / NetExec / masscan output: read into hosts, services, logins
+           ->  map + report
 ```
 
 Session data stays on your machine: the sessions folder is private to your user

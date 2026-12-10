@@ -182,7 +182,7 @@ def cmd_use(args: argparse.Namespace) -> int:
 
 
 HELP = f"""\
-ChainForge {__version__}: see your attack chain and findings.
+ChainForge {__version__}: see your attack chain.
 
   cf <tool> [args...]        run a tool, keep its output, update the map
   cf --note TEXT <tool> ...  the same, with your own note on the step
@@ -202,7 +202,7 @@ Example:  cf nmap -sV 10.10.10.0/24
 
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
-        prog="cf", description="ChainForge: see your attack chain and findings.",
+        prog="cf", description="ChainForge: see your attack chain.",
         usage="cf <tool> [args...]  |  cf import FILE...  |  cf report  |  cf new [label]  |  "
               "cf sessions  |  cf use <n|name>",
         epilog="Example: cf nmap -sV 10.10.10.0/24")

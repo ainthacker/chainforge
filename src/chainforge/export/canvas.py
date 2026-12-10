@@ -2,7 +2,7 @@
 
 One view, redrawn after every capture:
 
-    [ Findings and proven access (only when there are any) ]
+    [ Proven access (only when there is any) ]
     [ Step 1 ]  [ Step 5 ]  [ Step 9 ]
     [ Step 2 ]  [ Step 6 ]  ...         4 steps per column, then the next column
     [ Step 3 ]  [ Step 7 ]
@@ -294,8 +294,6 @@ def _build(store: Store, out_folder: str | None) -> tuple[dict[str, Any], dict[s
     """The map, plus notes holding very long outputs ({vault-relative path: markdown}).
     Without ``out_folder`` long outputs are cut at FULL_LINES instead."""
     notes: dict[str, str] = {}
-    from ..rules import evaluate
-
     captures = store.captures()
     identities = {r["key"]: json.loads(r["props"]) for r in store.nodes("identity")}
     host_props = {r["key"]: json.loads(r["props"]) for r in store.nodes("host")}
@@ -366,17 +364,11 @@ def _build(store: Store, out_folder: str | None) -> tuple[dict[str, Any], dict[s
             return f"[[{name}|{label} →]]"
         return _folded(label, lines[:FULL_LINES] + [f"… {len(lines) - FULL_LINES} more line(s) in the evidence"])
 
-    # --- findings card: only when there is something to report ---------------
+    # --- summary card: only when there is proven access to show ---------------
     access = sorted((json.loads(r["props"]) for r in store.nodes("access")),
                     key=lambda a: (-_LEVEL_RANK.get(a["level"], 0), a["identity"], _ip_key(a["ip"])))
-    findings = evaluate(store)
     dups = sum(1 for e in store.edges() if e["kind"] == "possible_same_host")
     blocks: list[str] = []
-    if findings:
-        worst = "danger" if findings[0].severity in ("critical", "high") else "warning"
-        blocks.append(_callout(worst, f"Findings ({len(findings)})",
-                               [f"**{f.severity.capitalize()}** · {f.title} ({len(f.affected)})" for f in findings],
-                               limit=20))
     if access:
         blocks.append(_callout("success", "Proven access",
                                [f"{_ident_label(identities.get(a['identity']), a['identity'])} → **{a['level']}** on "
@@ -393,7 +385,7 @@ def _build(store: Store, out_folder: str | None) -> tuple[dict[str, Any], dict[s
         summary_text = "\n".join(summary)
         nodes.append(_Node(f"{PREFIX}summary", 0, 0, summary_w,
                            _height(summary_text, width=summary_w) + 18 * summary_text.count("> [!"),
-                           summary_text, RED if findings else PURPLE))
+                           summary_text, GREEN))
         grid_top = nodes[0].height + 60
 
     # --- step cards ------------------------------------------------------------

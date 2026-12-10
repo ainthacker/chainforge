@@ -112,11 +112,10 @@ def test_no_summary_card_without_findings_or_access(ws, monkeypatch, tmp_path):
     assert set(nodes) == {"cf-step-1"} and nodes["cf-step-1"]["y"] == 0
 
 
-def test_summary_shows_findings_access_and_duplicates(ws):
+def test_summary_shows_access_and_duplicates_but_no_findings(ws):
     _import(ws, FIX / "nmap_basic.xml", NXC)
     s = _ids(_doc(ws))["cf-summary"]
-    assert s["color"] == canvas.RED
-    assert "> [!danger] Findings (" in s["text"] and "Administrative access" in s["text"]
+    assert "Findings" not in s["text"] and s["color"] == canvas.GREEN
     assert "> [!success] Proven access" in s["text"]
     assert "lab.local\\jdoe → **admin** on ws01.lab.local (`10.10.10.20`)" in s["text"]
     assert "may be the same machine" in s["text"]
@@ -240,7 +239,7 @@ def test_grid_wraps_four_down_then_right_and_nothing_overlaps(ws, fake_tools):
     assert nodes["cf-step-1"]["x"] == nodes["cf-step-4"]["x"] == 0
     assert nodes["cf-step-1"]["y"] < nodes["cf-step-2"]["y"] < nodes["cf-step-3"]["y"] < nodes["cf-step-4"]["y"]
     assert nodes["cf-step-5"]["x"] == canvas.COL_W and nodes["cf-step-5"]["y"] == nodes["cf-step-1"]["y"]
-    assert nodes["cf-step-1"]["y"] > nodes["cf-summary"]["height"]          # grid sits below the summary
+    assert "cf-summary" not in nodes and nodes["cf-step-1"]["y"] == 0       # scans only: no summary card
     edges = _edges(doc)
     assert edges["cf-then-4-5"]["fromSide"] == "right"
     assert edges["cf-then-1-2"]["fromSide"] == "bottom"
