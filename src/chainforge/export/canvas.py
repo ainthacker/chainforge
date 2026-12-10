@@ -200,19 +200,50 @@ def mask_secrets(line: str, known: list[str] | None = None) -> str:
     return line
 
 
-def output_preview(path: Path | None, known: list[str] | None = None) -> list[str]:
-    """The first few non-empty lines a command printed, secrets masked."""
+FULL_LINES = 300           # up to this many lines go in the card's folded box
+FULL_WIDTH = 240
+MAX_READ = 8 * 1024 * 1024
+
+
+def read_output(path: Path | None, known: list[str] | None = None) -> list[str]:
+    """Every non-empty line a command printed, secrets masked, safe inside a code block."""
     if path is None or not path.is_file():
         return []
     try:
-        raw = path.open("rb").read(64 * 1024).decode("utf-8", errors="replace")
+        raw = path.open("rb").read(MAX_READ).decode("utf-8", errors="replace")
     except OSError:
         return []
     lines = [ln.rstrip() for ln in _ANSI.sub("", raw).splitlines() if ln.strip()]
-    shown = [mask_secrets(ln, known)[:OUTPUT_WIDTH] for ln in lines[:OUTPUT_LINES]]
+    return [mask_secrets(ln, known)[:FULL_WIDTH].replace("```", "` ` `") for ln in lines]
+
+
+def output_preview(path: Path | None, known: list[str] | None = None) -> list[str]:
+    """The first few lines a command printed, secrets masked."""
+    lines = read_output(path, known)
+    shown = [ln[:OUTPUT_WIDTH] for ln in lines[:OUTPUT_LINES]]
     if len(lines) > OUTPUT_LINES:
-        shown.append(f"… {len(lines) - OUTPUT_LINES} more line(s) in the evidence")
-    return [ln.replace("```", "` ` `") for ln in shown]  # never close the code block
+        shown.append(f"… {len(lines) - OUTPUT_LINES} more line(s)")
+    return shown
+
+
+def _folded(title: str, lines: list[str]) -> str:
+    """A collapsed Obsidian callout holding a code block: click the title to open it."""
+    return "\n".join([f"> [!example]- {title}", "> ```", *(f"> {ln}" for ln in lines), "> ```"])
+
+
+def _visible(text: str) -> str:
+    """What a card shows before anything is unfolded (for its height)."""
+    out, folded = [], False
+    for ln in text.splitlines():
+        if ln.startswith("> [!") and "]- " in ln:
+            folded = True
+            out.append(ln)
+            continue
+        if folded and ln.startswith(">"):
+            continue
+        folded = False
+        out.append(ln)
+    return "\n".join(out)
 
 
 # --- "builds on": which earlier step a command used -----------------------------
@@ -255,6 +286,13 @@ def _literal_values(data: dict[str, Any]) -> list[str]:
 
 def build(store: Store) -> dict[str, Any]:
     """Build the map document from the current graph (no file I/O)."""
+    return _build(store, None)[0]
+
+
+def _build(store: Store, out_folder: str | None) -> tuple[dict[str, Any], dict[str, str]]:
+    """The map, plus notes holding very long outputs ({vault-relative path: markdown}).
+    Without ``out_folder`` long outputs are cut at FULL_LINES instead."""
+    notes: dict[str, str] = {}
     from ..rules import evaluate
 
     captures = store.captures()
@@ -303,10 +341,26 @@ def build(store: Store) -> dict[str, Any]:
         if a.parsed_by:
             parsed_caps.add(a.capture_id)
 
-    def preview(cap) -> list[str]:
+    def full_output(cap, roles=("stdout", "imported", "stderr")) -> list[str]:
         files, known = out_file.get(cap.id, {}), argv_secrets(cap.argv)
-        return (output_preview(files.get("stdout"), known) or output_preview(files.get("imported"), known)
-                or output_preview(files.get("stderr"), known))
+        for role in roles:
+            lines = read_output(files.get(role), known)
+            if lines:
+                return lines
+        return []
+
+    def show_more(step_no: int, cmd: str, lines: list[str], title: str) -> str:
+        """A folded box with the whole output, or a link to a note when it is very long."""
+        label = f"{title} ({_plural(len(lines), 'line')})"
+        if len(lines) <= FULL_LINES:
+            return _folded(label, lines)
+        if out_folder:
+            name = f"{out_folder}/step-{step_no}"
+            notes[name + ".md"] = (f"# Step {step_no} · `{cmd}`\n\nSecrets are masked. The raw output is "
+                                   f"kept in the engagement's `.chainforge` folder.\n\n```\n"
+                                   + "\n".join(lines) + "\n```\n")
+            return f"[[{name}|{label} →]]"
+        return _folded(label, lines[:FULL_LINES] + [f"… {len(lines) - FULL_LINES} more line(s) in the evidence"])
 
     # --- findings card: only when there is something to report ---------------
     access = sorted((json.loads(r["props"]) for r in store.nodes("access")),
@@ -353,13 +407,16 @@ def build(store: Store) -> dict[str, Any]:
         head = f"**Step {i + 1}** · `{cmd}`{mark} #{kind}"
         width = CARD_W
         if cap.id not in touched:   # no facts: show what the command printed
-            shown = [] if cap.exit_code == 127 else preview(cap)
+            full = [] if cap.exit_code == 127 else full_output(cap)
             if kind == "local":     # whoami, pwd, ls ...: a small card with one line
                 width = SMALL_W
-                body = f"`{shown[0][:SMALL_CHARS]}`" if shown else f"_{unparsed_note(cap, False)}_"
+                body = f"`{full[0][:SMALL_CHARS]}`" if full else f"_{unparsed_note(cap, False)}_"
                 text = f"{head}\n{body}"
-            elif shown:
+            elif full:
+                shown = [ln[:OUTPUT_WIDTH] for ln in full[:OUTPUT_LINES]]
                 text = f"{head}\n```\n" + "\n".join(shown) + "\n```"
+                if len(full) > OUTPUT_LINES:
+                    text += "\n\n" + show_more(i + 1, cmd, full, "Show full output")
             else:
                 text = f"{head}\n_{unparsed_note(cap, cap.id in parsed_caps)}_"
         else:
@@ -376,7 +433,11 @@ def build(store: Store) -> dict[str, Any]:
             if not blocks and not tail:
                 tail = ["_no new facts_"]
             text = "\n".join(lines + ["", "\n\n".join(blocks)] + ([""] + tail if tail else [])).replace("\n\n\n", "\n\n")
-        h = _height(text, min_h=60 if width == SMALL_W else 80, width=width) + 18 * text.count("> [!")
+            printed = full_output(cap, ("stdout",)) if cap.kind == "run" else []
+            if printed:
+                text += "\n\n" + show_more(i + 1, cmd, printed, "Show tool output")
+        shown_text = _visible(text)
+        h = _height(shown_text, min_h=60 if width == SMALL_W else 80, width=width) + 18 * shown_text.count("> [!")
         col = i // ROWS
         y = col_y.get(col, grid_top)
         nodes.append(_Node(f"{PREFIX}step-{cap.id}", col * COL_W, y, width, h, text, KIND_COLOR[kind]))
@@ -407,7 +468,7 @@ def build(store: Store) -> dict[str, Any]:
         edges.append({"id": f"{PREFIX}path-{src}-{dst}", "fromNode": f"{PREFIX}step-{src}",
                       "toNode": f"{PREFIX}step-{dst}", "toEnd": "arrow", "color": RED,
                       "label": "led to access"})
-    return {"nodes": [n.to_json() for n in nodes], "edges": edges}
+    return {"nodes": [n.to_json() for n in nodes], "edges": edges}, notes
 
 
 # --- what kind of step: decides colour, tag and card size ------------------------
@@ -534,8 +595,14 @@ def _fact_callouts(keys, props_of, identities, host_name) -> list[str]:
 
 
 def write(store: Store, path: Path) -> dict[str, int]:
-    """Redraw the map at ``path``, keeping nodes and edges you added by hand."""
-    doc = build(store)
+    """Redraw the map at ``path``, keeping nodes and edges you added by hand.
+    Very long outputs go to notes in ``<map name> output/`` next to it."""
+    doc, notes = _build(store, f"{path.stem} output")
+    for rel, content in notes.items():
+        note = path.parent / rel
+        note.parent.mkdir(parents=True, exist_ok=True)
+        if not note.is_file() or note.read_text(encoding="utf-8") != content:
+            note.write_text(content, encoding="utf-8")
     try:
         old = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
     except (json.JSONDecodeError, UnicodeDecodeError):

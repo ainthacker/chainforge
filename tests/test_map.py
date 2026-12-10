@@ -162,7 +162,9 @@ def test_steps_without_facts_show_what_the_command_printed(ws, tmp_path, monkeyp
     assert nodes["cf-step-1"]["width"] == canvas.SMALL_W and "color" not in nodes["cf-step-1"]
     assert nodes["cf-step-2"]["width"] == canvas.CARD_W and nodes["cf-step-2"]["color"] == canvas.PURPLE
     many = nodes["cf-step-2"]["text"]
-    assert "line6" in many and "line7" not in many and "3 more line(s) in the evidence" in many
+    preview, folded = many.split("> [!example]- ")
+    assert "line6" in preview and "line7" not in preview
+    assert folded.startswith("Show full output (9 lines)") and "> line9" in folded
     assert "command not found" in nodes["cf-step-3"]["text"]
     assert "code 2" in nodes[f"cf-step-{cap}"]["text"]          # no output at all: say why
 
@@ -363,3 +365,41 @@ def test_failed_command_shows_a_cross(ws, tmp_path, monkeypatch):
     main(["run", "--", "boom"])
     text = _ids(_doc(ws))["cf-step-1"]["text"]
     assert "` ✗ 3 #tool" in text and "bad" in text
+
+
+def test_very_long_output_goes_to_a_linked_note(ws, tmp_path, monkeypatch):
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    (bindir / "bigscan").write_text(
+        "#!/bin/sh\ni=1; while [ $i -le 500 ]; do echo \"/path$i [Status: 200]\"; i=$((i+1)); done\n"
+        "echo 'password=Hunter-99'\n")
+    (bindir / "bigscan").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bindir}:/usr/bin:/bin")
+    main(["run", "--", "bigscan", "-p", "Hunter-99"])
+    out = tmp_path / "lab.canvas"
+    canvas.write(ws.store, out)
+    card = _ids(json.loads(out.read_text()))["cf-step-1"]
+    assert "[[lab output/step-1|Show full output (501 lines) →]]" in card["text"]
+    assert len(card["text"]) < 2000                         # the canvas stays light
+    note = (tmp_path / "lab output" / "step-1.md").read_text()
+    assert "/path500 [Status: 200]" in note and "Hunter-99" not in note
+    # without a file (build only) it is cut inside the folded box instead
+    text = _ids(_doc(ws))["cf-step-1"]["text"]
+    assert "> [!example]- Show full output (501 lines)" in text and "201 more line(s) in the evidence" in text
+
+
+def test_folded_box_does_not_inflate_the_card(ws, tmp_path, monkeypatch):
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    (bindir / "many").write_text("#!/bin/sh\ni=1; while [ $i -le 250 ]; do echo line$i; i=$((i+1)); done\n")
+    (bindir / "many").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bindir}:/usr/bin:/bin")
+    main(["run", "--", "many"])
+    card = _ids(_doc(ws))["cf-step-1"]
+    assert "> line250" in card["text"] and card["height"] < 500
+
+
+def test_fact_cards_offer_the_tool_output_too(ws, fake_tools):
+    main(["run", "--", "nxc", "smb", "10.10.10.0/24", "-u", "jdoe", "-p", SECRET])
+    text = _ids(_doc(ws))["cf-step-1"]["text"]
+    assert "> [!example]- Show tool output (" in text and SECRET not in text

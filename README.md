@@ -53,7 +53,10 @@ export CHAINFORGE_MAP_DIR=~/Documents/vault/pentest
   **New** hosts/services (blue).
 - **Red arrows** mark the route that led to access: from the access step back
   through the steps it built on.
-- Steps without facts show the first 6 lines the command printed. Passwords,
+- Steps without facts show the first 6 lines the command printed. Click
+  **▶ Show full output** on the card to unfold the rest (up to 300 lines); longer
+  output gets a **Show full output →** link to a note in `<map name> output/`
+  next to the map. Cards with facts offer **Show tool output** the same way. Passwords,
   hashes, tokens and keys are masked as `***`, including any value you typed after
   `-p` / `-H` and `DOMAIN\user:password` lines. The full output stays in the evidence.
 
