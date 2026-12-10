@@ -71,21 +71,21 @@ re-lays-out cards you have not moved, and never touches nodes it did not create.
 ### Two views
 
 `--view assets` (the default) is the inventory above. `--view chain` tells the
-story instead, as a **branching tree** rather than one long line.
+story instead, laid out as a **column grid**: steps fill a column top to bottom,
+then wrap to the next column (4 per column), so it never stretches into one
+endless row or a web of crossing lines.
 
 - Each step is a single card: the command on top, and below it only the **new**
   facts that step produced (new hosts, services, domains, access), with a count
   of the already-known facts it confirmed.
-- **Cyan "used …" arrows** are drawn automatically: when a command's arguments
-  contain something an earlier step found (an IP, a hostname, a username), an
-  arrow links that earlier result to the command that used it — and the command
-  is placed one column to its right. So the tree grows along the real path:
-  "nmap found `10.10.10.20` → I attacked it → it gave me `jdoe`", and two
-  commands that both build on the same host **branch** out side by side.
-  Matching is exact, so the layout is deterministic.
-- A step that built on nothing earlier **starts its own thread** in the left
-  column, stacked in run order on a faint dashed line — so dead-end attempts
-  pile up on the left instead of stretching the chain sideways.
+- **Causality is shown inside each card**, not as crossing arrows: a line like
+  `↳ builds on step 1 (10.10.10.0/24)` appears when a command's arguments contain
+  something an earlier step found — an exact IP, hostname or username, or a
+  subnet (CIDR) that contains a host an earlier step discovered. So you can still
+  read "nmap found the subnet → every follow-up scan builds on it" without a web
+  of lines. Matching is exact, so it is deterministic.
+- Thin connectors follow the run order along the grid: down a column, then across
+  to the top of the next.
 - A step that found nothing says why: no parser yet, `command not found`
   (exit 127), or `command exited with code N` for an interrupted run.
 
@@ -157,7 +157,7 @@ evidence pointer, and a single resolver merges entities on strong keys only.
 - [x] M4 NetExec parser, identities and proven access, duplicate-host review
 - [x] M5 evidence-backed findings, `cf findings`, `cf report` (Markdown)
 - [x] M6 mapping-file parsers (TOML), generic extractor, confidence levels
-- [x] M7 attack-chain canvas view (`cf canvas --view chain`): branching tree, automatic "used" links
+- [x] M7 attack-chain canvas view (`cf canvas --view chain`): column grid with in-card causal links
 
 ## Tests
 

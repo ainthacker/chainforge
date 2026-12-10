@@ -141,39 +141,32 @@ def test_card_shows_access_and_turns_red(ws):
     assert nodes["cf-step-2"]["color"] == canvas.RED   # admin access + weak SMB
 
 
-# -- the chain: automatic "used" links and branching tree ----------------------
+# -- the chain: causal links shown in-card, laid out as a column grid ----------
 
-def test_used_links_build_a_branching_tree(ws, fake_tools):
-    main(["run", "--", "nmap", "-sV", "10.10.10.0/24"])          # 1: root, finds .5 and .20
+def test_causal_link_is_shown_inside_the_card(ws, fake_tools):
+    main(["run", "--", "nmap", "-sV", "10.10.10.0/24"])          # 1: finds .5 and .20
     main(["run", "--", "nxc", "smb", "10.10.10.20"])             # 2: uses .20 from step 1
     main(["run", "--", "nxc", "smb", "10.10.10.0/24", "-u", "jdoe", "-p", SECRET])  # 3: uses jdoe (step 2)
-    main(["run", "--", "nxc", "smb", "10.10.10.5"])              # 4: also uses .5 from step 1 -> branch
-    doc = _chain(ws)
-    edges = _edges(doc)
-    assert edges["cf-used-1-2"]["fromNode"] == "cf-step-1" and edges["cf-used-1-2"]["toNode"] == "cf-step-2"
-    assert "10.10.10.20" in edges["cf-used-1-2"]["label"]
-    assert "jdoe" in edges["cf-used-2-3"]["label"]
-    nodes = _ids(doc)
-    # depth grows along the chain: step 1 at column 0, 2 and 4 branch to column 1, 3 to column 2
-    assert nodes["cf-step-1"]["x"] == 0
-    assert nodes["cf-step-2"]["x"] == nodes["cf-step-4"]["x"] == canvas.CHAIN_COL_W
-    assert nodes["cf-step-3"]["x"] == 2 * canvas.CHAIN_COL_W
-    # two children of step 1 do not overlap vertically
-    assert nodes["cf-step-2"]["y"] != nodes["cf-step-4"]["y"]
-    # no backward or self links
-    assert "cf-used-1-1" not in edges
-    assert all(int(e["id"].split("-")[2]) < int(e["id"].split("-")[3])
-               for e in doc["edges"] if e["id"].startswith("cf-used-"))
-
-
-def test_dead_end_steps_stack_in_the_left_column(ws, fake_tools):
-    main(["run", "--", "nmap", "-sV", "10.10.10.0/24"])     # 1: root with findings
-    main(["run", "--", "nxc", "smb", "192.168.9.9"])        # 2: references nothing found -> dead end
-    main(["run", "--", "nxc", "smb", "192.168.9.10"])       # 3: dead end
     nodes = _ids(_chain(ws))
-    # all three start their own thread: same column, stacked by time
-    assert nodes["cf-step-1"]["x"] == nodes["cf-step-2"]["x"] == nodes["cf-step-3"]["x"] == 0
-    assert nodes["cf-step-1"]["y"] < nodes["cf-step-2"]["y"] < nodes["cf-step-3"]["y"]
+    assert "↳ builds on step 1 (10.10.10.20)" in nodes["cf-step-2"]["text"]
+    s3 = nodes["cf-step-3"]["text"]
+    assert "builds on step 2" in s3 and "jdoe" in s3                 # closest earlier producer
+    assert "builds on" not in nodes["cf-step-1"]["text"]             # nothing earlier to build on
+    assert not any(e["id"].startswith("cf-used-") for e in _chain(ws)["edges"])  # no crossing arrows
+
+
+def test_grid_wraps_four_down_then_right(ws, fake_tools):
+    for i in range(5):
+        main(["run", "--", "nmap", "-sV", f"10.0.{i}.0/24"])
+    doc = _chain(ws)
+    nodes = _ids(doc)
+    # first four stack in column 0, the fifth starts column 1
+    assert nodes["cf-step-1"]["x"] == nodes["cf-step-4"]["x"] == 0
+    assert nodes["cf-step-1"]["y"] < nodes["cf-step-2"]["y"] < nodes["cf-step-3"]["y"] < nodes["cf-step-4"]["y"]
+    assert nodes["cf-step-5"]["x"] == canvas.CHAIN_COL_W and nodes["cf-step-5"]["y"] == 0
+    edges = _edges(doc)
+    assert edges["cf-then-4-5"]["fromSide"] == "right"   # connector into a new column goes sideways
+    assert edges["cf-then-1-2"]["fromSide"] == "bottom"  # within a column it goes down
 
 
 def test_chain_command_card_hides_added_oX_and_masks_secrets(ws, fake_tools):
@@ -249,9 +242,9 @@ def test_default_filenames_differ_by_view(tmp_path, monkeypatch, capsys):
     assert "lab.canvas" in out and "lab-chain.canvas" in out
 
 
-def test_subnet_scan_branches_off_the_discovery(ws, fake_tools, monkeypatch, tmp_path):
-    # a command that only fails (finds nothing) still attaches to the discovery of
-    # the subnet it targets, instead of starting its own thread
+def test_subnet_builds_on_note_even_when_the_command_fails(ws, fake_tools, monkeypatch, tmp_path):
+    # a command that only fails (finds nothing) still records that it built on the
+    # discovery of the subnet it targeted
     main(["run", "--", "nmap", "-sV", "10.10.10.0/24"])     # 1: finds .5 and .20
     bindir = tmp_path / "bin2"
     bindir.mkdir()
@@ -259,15 +252,8 @@ def test_subnet_scan_branches_off_the_discovery(ws, fake_tools, monkeypatch, tmp
     (bindir / "nxcfail").chmod(0o755)
     monkeypatch.setenv("PATH", f"{bindir}:/usr/bin:/bin")
     main(["run", "--", "nxcfail", "smb", "10.10.10.0/24"])  # 2: re-scans the subnet, finds nothing
-    main(["run", "--", "nxcfail", "smb", "10.10.10.0/24"])  # 3: re-scans the subnet, finds nothing
-    doc = _chain(ws)
-    edges = _edges(doc)
-    assert edges["cf-used-1-2"]["label"] == "10.10.10.0/24"   # branches off the discovery
-    assert edges["cf-used-1-3"]["label"] == "10.10.10.0/24"
-    nodes = _ids(doc)
-    assert nodes["cf-step-1"]["x"] == 0
-    assert nodes["cf-step-2"]["x"] == nodes["cf-step-3"]["x"] == canvas.CHAIN_COL_W  # children of step 1
-    assert nodes["cf-step-2"]["y"] != nodes["cf-step-3"]["y"]
+    nodes = _ids(_chain(ws))
+    assert "↳ builds on step 1 (10.10.10.0/24)" in nodes["cf-step-2"]["text"]
 
 
 def test_relayout_discards_moved_positions_and_version_bump_heals(ws, tmp_path):
