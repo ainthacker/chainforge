@@ -1,5 +1,7 @@
 # ChainForge
 
+<img width="1587" height="910" alt="2026-12-11_00-18-32" src="https://github.com/user-attachments/assets/a25e60d4-7f80-4bb5-9e04-4652cd5dd11f" />
+
 See your attack chain while you work.
 
 Put `cf` in front of your commands. ChainForge keeps each tool's output as
