@@ -71,18 +71,21 @@ re-lays-out cards you have not moved, and never touches nodes it did not create.
 ### Two views
 
 `--view assets` (the default) is the inventory above. `--view chain` tells the
-story instead: **one column per step**, left to right in the order you ran them.
+story instead, as a **branching tree** rather than one long line.
 
-- Each command sits at the top of its column; the card below it lists only the
-  **new** facts that step produced (new hosts, services, domains, access), and
-  counts how many already-known facts it confirmed.
-- **Green arrows** join one step to the next.
+- Each step is a single card: the command on top, and below it only the **new**
+  facts that step produced (new hosts, services, domains, access), with a count
+  of the already-known facts it confirmed.
 - **Cyan "used …" arrows** are drawn automatically: when a command's arguments
   contain something an earlier step found (an IP, a hostname, a username), an
-  arrow links that earlier result to the command that used it. That is how
-  "nmap found `10.10.10.20` → I attacked it → it gave me `jdoe`" becomes a
-  visible chain without any manual wiring. Matching is exact, so the links are
-  deterministic.
+  arrow links that earlier result to the command that used it — and the command
+  is placed one column to its right. So the tree grows along the real path:
+  "nmap found `10.10.10.20` → I attacked it → it gave me `jdoe`", and two
+  commands that both build on the same host **branch** out side by side.
+  Matching is exact, so the layout is deterministic.
+- A step that built on nothing earlier **starts its own thread** in the left
+  column, stacked in run order on a faint dashed line — so dead-end attempts
+  pile up on the left instead of stretching the chain sideways.
 - A step that found nothing says why: no parser yet, `command not found`
   (exit 127), or `command exited with code N` for an interrupted run.
 
@@ -152,7 +155,7 @@ evidence pointer, and a single resolver merges entities on strong keys only.
 - [x] M4 NetExec parser, identities and proven access, duplicate-host review
 - [x] M5 evidence-backed findings, `cf findings`, `cf report` (Markdown)
 - [x] M6 mapping-file parsers (TOML), generic extractor, confidence levels
-- [x] M7 attack-chain canvas view (`cf canvas --view chain`) with automatic step links
+- [x] M7 attack-chain canvas view (`cf canvas --view chain`): branching tree, automatic "used" links
 
 ## Tests
 

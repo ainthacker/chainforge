@@ -377,9 +377,9 @@ def _build_assets(store: Store) -> dict[str, Any]:
 
 # --- chain view --------------------------------------------------------------
 
-CHAIN_COL_W = 400
+CHAIN_COL_W = 470   # horizontal distance between a step and the step that built on it
 CHAIN_CARD_W = 360
-CHAIN_GAP = 28
+CHAIN_VGAP = 44     # vertical gap between cards stacked in the same column
 
 # A value in a command's arguments that an earlier step produced. Tokens are
 # split on these so "-u=jdoe" or "DOMAIN\\jdoe" still match a known username.
@@ -446,53 +446,34 @@ def _build_chain(store: Store) -> dict[str, Any]:
     for a in store.artifacts():
         artifacts_by_cap.setdefault(a.capture_id, []).append(a)
 
-    # --- command cards (top row) ---------------------------------------------
-    cmd_h: dict[int, int] = {}
-    cmd_text: dict[int, str] = {}
     order = {cap.id: i for i, cap in enumerate(captures)}
+
+    # --- one combined card per step: command on top, new facts below ----------
+    text_of: dict[int, str] = {}
+    height_of: dict[int, int] = {}
+    danger_of: dict[int, bool] = {}
     for cap in captures:
         if cap.kind == "run":
             head = f"**Step {order[cap.id] + 1} · #{cap.id}** · {cap.tool or 'command'}"
-            body = [head, f"`{_display_cmd(' '.join(cap.argv or []))}`",
-                    f"{_ts(cap.started_at)} · exit {cap.exit_code}"]
+            lines = [head, f"`{_display_cmd(' '.join(cap.argv or []))}`",
+                     f"{_ts(cap.started_at)} · exit {cap.exit_code}"]
         else:
             names = ", ".join(a.original_name or a.path for a in artifacts_by_cap.get(cap.id, []))
-            body = [f"**Step {order[cap.id] + 1} · #{cap.id}** · import", f"`{names}`", _ts(cap.started_at)]
+            lines = [f"**Step {order[cap.id] + 1} · #{cap.id}** · import", f"`{names}`", _ts(cap.started_at)]
         if cap.note:
-            body.append(f"_{cap.note}_")
-        cmd_text[cap.id] = "\n".join(body)
-        cmd_h[cap.id] = _height(cmd_text[cap.id], min_h=70, width=CHAIN_CARD_W)
-
-    found_y = max(cmd_h.values()) + CHAIN_GAP
-
-    # --- found cards + edges --------------------------------------------------
-    for cap in captures:
-        i = order[cap.id]
-        x = i * CHAIN_COL_W
-        nodes.append(_Node(f"{PREFIX}step-{cap.id}", "text", x, 0, CHAIN_CARD_W, cmd_h[cap.id],
-                           text=cmd_text[cap.id]))
-
-        unparsed = cap.id not in touched
-        lines, danger = _found_lines(cap, new_by_cap.get(cap.id, []), node_props,
-                                     identities, host_name, unparsed)
+            lines.append(f"_{cap.note}_")
+        facts, danger = _found_lines(cap, new_by_cap.get(cap.id, []), node_props,
+                                     identities, host_name, cap.id not in touched, header=False)
         confirmed = len(touched.get(cap.id, set())) - len(new_by_cap.get(cap.id, []))
         if confirmed > 0:
-            lines.append(f"_confirmed {confirmed} known fact(s)_")
-        found_text = "\n".join(lines)
-        fh = _height(found_text, min_h=70, width=CHAIN_CARD_W)
-        nodes.append(_Node(f"{PREFIX}found-{cap.id}", "text", x, found_y, CHAIN_CARD_W, fh,
-                           text=found_text, color=RED if danger else None))
-        edges.append({"id": f"{PREFIX}cf-found-{cap.id}", "fromNode": f"{PREFIX}step-{cap.id}",
-                      "fromSide": "bottom", "toNode": f"{PREFIX}found-{cap.id}", "toSide": "top",
-                      "toEnd": "arrow", "label": "found"})
+            facts.append(f"_confirmed {confirmed} known fact(s)_")
+        text_of[cap.id] = "\n".join(lines + ["", *facts])
+        height_of[cap.id] = _height(text_of[cap.id], min_h=90, width=CHAIN_CARD_W)
+        danger_of[cap.id] = danger
 
-    # sequence arrows between consecutive steps
-    for a, b in zip(captures, captures[1:]):
-        edges.append({"id": f"{PREFIX}seq-{a.id}-{b.id}", "fromNode": f"{PREFIX}step-{a.id}",
-                      "fromSide": "right", "toNode": f"{PREFIX}step-{b.id}", "toSide": "left",
-                      "toEnd": "arrow", "color": GREEN})
-
-    # "used" arrows: a command built on an earlier step's result
+    # --- "used" links: which earlier step each command built on ---------------
+    used_edges: list[tuple[int, int, str]] = []
+    parents: dict[int, list[int]] = {}
     for cap in captures:
         if cap.kind != "run":
             continue
@@ -504,9 +485,54 @@ def _build_chain(store: Store) -> dict[str, Any]:
                     matched.setdefault(src, set()).add(cand)
         for src, values in sorted(matched.items()):
             shown = ", ".join(sorted(values)[:2]) + ("…" if len(values) > 2 else "")
-            edges.append({"id": f"{PREFIX}used-{src}-{cap.id}", "fromNode": f"{PREFIX}found-{src}",
-                          "fromSide": "right", "toNode": f"{PREFIX}step-{cap.id}", "toSide": "left",
-                          "toEnd": "arrow", "color": CYAN, "label": f"used {shown}"})
+            used_edges.append((src, cap.id, f"used {shown}"))
+            parents.setdefault(cap.id, []).append(src)
+
+    # --- branching-tree layout -----------------------------------------------
+    # x = how far down the chain a step is (0 for a step that starts a thread);
+    # steps that built on an earlier result sit one column to its right, so real
+    # attack chains branch out while dead-end attempts stack in the left column.
+    depth: dict[int, int] = {}
+
+    def _depth(cid: int) -> int:
+        if cid not in depth:
+            ps = parents.get(cid)
+            depth[cid] = 1 + max(_depth(p) for p in ps) if ps else 0
+        return depth[cid]
+
+    for cap in captures:
+        _depth(cap.id)
+    primary = {cid: max(ps, key=lambda p: (depth[p], order[p])) for cid, ps in parents.items()}
+
+    columns: dict[int, list[int]] = {}
+    for cap in captures:
+        columns.setdefault(depth[cap.id], []).append(cap.id)
+    y_center: dict[int, float] = {}
+    for d in sorted(columns):
+        ids = columns[d]
+        ids.sort(key=lambda c: (y_center.get(primary.get(c, -1), 0.0), order[c]))
+        cursor = 0.0
+        for c in ids:
+            y_center[c] = cursor + height_of[c] / 2
+            cursor += height_of[c] + CHAIN_VGAP
+
+    for cap in captures:
+        c = cap.id
+        nodes.append(_Node(f"{PREFIX}step-{c}", "text", depth[c] * CHAIN_COL_W,
+                           int(y_center[c] - height_of[c] / 2), CHAIN_CARD_W, height_of[c],
+                           text=text_of[c], color=RED if danger_of[c] else None))
+
+    # tree edges: an earlier result → the command that used it
+    for src, dst, label in used_edges:
+        edges.append({"id": f"{PREFIX}used-{src}-{dst}", "fromNode": f"{PREFIX}step-{src}",
+                      "fromSide": "right", "toNode": f"{PREFIX}step-{dst}", "toSide": "left",
+                      "toEnd": "arrow", "color": CYAN, "label": label})
+    # faint time thread down the roots (steps that started a thread), so the
+    # left column still reads top-to-bottom in the order they were run
+    roots = sorted((cap.id for cap in captures if not parents.get(cap.id)), key=lambda c: order[c])
+    for a, b in zip(roots, roots[1:]):
+        edges.append({"id": f"{PREFIX}then-{a}-{b}", "fromNode": f"{PREFIX}step-{a}",
+                      "fromSide": "bottom", "toNode": f"{PREFIX}step-{b}", "toSide": "top", "toEnd": "arrow"})
 
     return {"nodes": [n.to_json() for n in nodes], "edges": edges}
 
@@ -523,7 +549,7 @@ def _literal_values(data: dict[str, Any]) -> list[str]:
     return out
 
 
-def _found_lines(cap, new_keys, node_props, identities, host_name, unparsed) -> tuple[list[str], bool]:
+def _found_lines(cap, new_keys, node_props, identities, host_name, unparsed, header=True) -> tuple[list[str], bool]:
     hosts = sorted((k[1] for k in new_keys if k[0] == "host"), key=_ip_key)
     services = sorted((k[1] for k in new_keys if k[0] == "service"),
                       key=lambda key: (node_props[("service", key)]["proto"],
@@ -531,29 +557,29 @@ def _found_lines(cap, new_keys, node_props, identities, host_name, unparsed) -> 
     domains = sorted(k[1] for k in new_keys if k[0] == "domain")
     accesses = [k[1] for k in new_keys if k[0] == "access"]
     danger = False
-    lines = [f"**#{cap.id} found**"]
+    facts: list[str] = []
     for ip in hosts:
         p = node_props[("host", ip)]
         tag = "" if p.get("confidence") != "mentioned" else " _(mentioned only)_"
         name = host_name(ip)
-        lines.append(f"+ host `{ip}`" + (f" · {name}" if name != ip else "") + tag)
+        facts.append(f"+ host `{ip}`" + (f" · {name}" if name != ip else "") + tag)
     for key in services:
         p = node_props[("service", key)]
         flags = weak_flags(p)
         danger = danger or bool(flags)
         line = f"+ {p['port']}/{p['proto']} {p.get('name') or '?'} on `{p['ip']}`"
-        lines.append(line + (f" — ⚠ {flags[0]}" if flags else ""))
+        facts.append(line + (f" — ⚠ {flags[0]}" if flags else ""))
     for d in domains:
-        lines.append(f"+ domain `{d}`")
+        facts.append(f"+ domain `{d}`")
     for akey in accesses:
         p = node_props[("access", akey)]
         if p["level"] in ("admin", "system"):
             danger = True
-        lines.append(f"+ **{p['level']}** access: {_ident_label(identities.get(p['identity']), p['identity'])} "
+        facts.append(f"+ **{p['level']}** access: {_ident_label(identities.get(p['identity']), p['identity'])} "
                      f"on `{p['ip']}`")
-    if len(lines) == 1:  # nothing new this step
-        lines.append(f"_{unparsed_note(cap)}_" if unparsed else "_no new facts (see confirmations)_")
-    return lines, danger
+    if not facts:  # nothing new this step
+        facts.append(f"_{unparsed_note(cap)}_" if unparsed else "_no new facts (see confirmations)_")
+    return ([f"**#{cap.id} found**", *facts] if header else facts), danger
 
 
 _LEVEL_RANK = {"user": 1, "admin": 2, "system": 3}
